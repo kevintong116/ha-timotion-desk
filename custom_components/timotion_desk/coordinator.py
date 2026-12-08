@@ -83,6 +83,7 @@ class TimotionDesk:
         self._protocol_listeners: set[CALLBACK_TYPE] = set()
         self._connect_lock = asyncio.Lock()
         self._move_lock = asyncio.Lock()
+        self._active_move_kind: MoveKind | None = None
         self._stop_requested = asyncio.Event()
         self._last_attempt: float | None = None
         self._has_connected = False
@@ -122,6 +123,38 @@ class TimotionDesk:
     @property
     def desk_memories_cm(self) -> tuple[float | None, float | None, float | None, float | None]:
         return self._proto.memories_cm
+
+    @property
+    def travel_bounds_cm(self) -> tuple[float, float]:
+        """Effective (min, max) travel bounds used to map cover position 0..100%."""
+        lo = (
+            self.active_min_height_cm
+            if self.active_min_height_cm is not None
+            else self.min_height_cm
+        )
+        hi = (
+            self.active_max_height_cm
+            if self.active_max_height_cm is not None
+            else self.max_height_cm
+        )
+        if hi <= lo:
+            return self.min_height_cm, self.max_height_cm
+        return lo, hi
+
+    def height_to_position(self, height_cm: float) -> int:
+        """Map desk height (cm) to a 0..100 cover position."""
+        lo, hi = self.travel_bounds_cm
+        if hi <= lo:
+            return 0
+        pct = round((height_cm - lo) / (hi - lo) * 100)
+        return max(0, min(100, pct))
+
+    def position_to_height_cm(self, position: int) -> float:
+        """Map a 0..100 cover position to a valid target height (cm)."""
+        lo, hi = self.travel_bounds_cm
+        raw = lo + (position / 100) * (hi - lo)
+        target = round(raw, 1) if self.protocol is Protocol.V2 else round(raw)
+        return min(max(target, self.min_height_cm), self.max_height_cm)
 
     # -- configuration -----------------------------------------------------
 
@@ -414,6 +447,32 @@ class TimotionDesk:
             )
         await self._async_run(MoveKind.TARGET, height_cm)
 
+    async def async_move_up(self) -> None:
+        """Drive upward until stopped or the upper limit is reached."""
+        if (
+            self._move_lock.locked()
+            and self._active_move_kind is MoveKind.UP
+            and not self._stop_requested.is_set()
+        ):
+            return
+        await self._async_run(MoveKind.UP, None)
+
+    async def async_move_down(self) -> None:
+        """Drive downward until stopped or the lower limit is reached."""
+        if (
+            self._move_lock.locked()
+            and self._active_move_kind is MoveKind.DOWN
+            and not self._stop_requested.is_set()
+        ):
+            return
+        await self._async_run(MoveKind.DOWN, None)
+
+    async def async_move_to_position(self, position: int) -> None:
+        """Drive to a 0..100% cover position."""
+        if not 0 <= position <= 100:
+            raise ServiceValidationError("Position must be between 0 and 100")
+        await self._async_run(MoveKind.TARGET, None, position=position)
+
     async def async_reset(self) -> None:
         """Run the control box's height reset (diagnostic; re-measures the lowest height)."""
         await self._async_run(MoveKind.RESET, None)
@@ -427,47 +486,72 @@ class TimotionDesk:
         await self._async_send_stop()
         self._touch()
 
-    async def _async_run(self, kind: MoveKind, target: float | None) -> None:
+    async def _async_run(
+        self, kind: MoveKind, target: float | None, *, position: int | None = None
+    ) -> None:
         self._stop_requested.set()  # ask a previous move to wind down
         async with self._move_lock:
+            self._active_move_kind = kind
             self._stop_requested.clear()
-            await self._async_connect()
-            start = await self._async_first_status(require_height=(kind is MoveKind.TARGET))
-            if kind is MoveKind.TARGET:
-                assert target is not None
-                if not valid_height(target, self.min_height_cm, self.max_height_cm):
-                    raise ServiceValidationError(
-                        f"Height must be between {self.min_height_cm:g} and {self.max_height_cm:g} cm"
-                    )
-                frame = self._proto.move_to_frame(target)
-            else:
-                frame = self._proto.reset_frame()
-            supervisor = MoveSupervisor(kind, target_cm=target, start=start, now=monotonic())
-            self.target_cm = target
-            self._dispatch()
-            abort: str | None = None
             try:
-                while not self._stop_requested.is_set():
-                    await self._async_write(frame)
-                    await asyncio.sleep(SEND_INTERVAL)
-                    now = monotonic()
-                    decision = supervisor.update(
-                        self._proto.status, now - self._proto.status_time, now
-                    )
-                    if decision.outcome is Outcome.DONE:
-                        break
-                    if decision.outcome is Outcome.ABORT:
-                        abort = decision.reason
-                        break
-            finally:
-                await self._async_send_stop()
-                self.target_cm = None
+                await self._async_connect()
+                if self._stop_requested.is_set():
+                    self._touch()
+                    return
+                start = await self._async_first_status(
+                    require_height=(kind is MoveKind.TARGET)
+                )
+                if start is None:
+                    self._touch()
+                    return
+                limit_cm: float | None = None
+                if kind is MoveKind.TARGET:
+                    if position is not None:
+                        target = self.position_to_height_cm(position)
+                    assert target is not None
+                    if not valid_height(target, self.min_height_cm, self.max_height_cm):
+                        raise ServiceValidationError(
+                            f"Height must be between {self.min_height_cm:g} and {self.max_height_cm:g} cm"
+                        )
+                    frame = self._proto.move_to_frame(target)
+                elif kind is MoveKind.UP:
+                    frame = self._proto.up_frame()
+                    limit_cm = self.travel_bounds_cm[1]
+                elif kind is MoveKind.DOWN:
+                    frame = self._proto.down_frame()
+                    limit_cm = self.travel_bounds_cm[0]
+                else:
+                    frame = self._proto.reset_frame()
+                supervisor = MoveSupervisor(
+                    kind, target_cm=target, start=start, now=monotonic(), limit_cm=limit_cm
+                )
+                self.target_cm = target
                 self._dispatch()
-                self._touch()
-            if abort:
-                raise HomeAssistantError(f"Move stopped: {abort}")
+                abort: str | None = None
+                try:
+                    while not self._stop_requested.is_set():
+                        await self._async_write(frame)
+                        await asyncio.sleep(SEND_INTERVAL)
+                        now = monotonic()
+                        decision = supervisor.update(
+                            self._proto.status, now - self._proto.status_time, now
+                        )
+                        if decision.outcome is Outcome.DONE:
+                            break
+                        if decision.outcome is Outcome.ABORT:
+                            abort = decision.reason
+                            break
+                finally:
+                    await self._async_send_stop()
+                    self.target_cm = None
+                    self._dispatch()
+                    self._touch()
+                if abort:
+                    raise HomeAssistantError(f"Move stopped: {abort}")
+            finally:
+                self._active_move_kind = None
 
-    async def _async_first_status(self, *, require_height: bool = True) -> DeskStatus:
+    async def _async_first_status(self, *, require_height: bool = True) -> DeskStatus | None:
         """A fresh status to start a move from.
 
         An idle desk goes quiet (protocol 1) or only streams limits/memories
@@ -478,6 +562,8 @@ class TimotionDesk:
         last_request = 0.0
         attempts = 0
         while monotonic() < deadline:
+            if self._stop_requested.is_set():
+                return None
             now = monotonic()
             status = self._proto.status
             fresh_status = status is not None and now - self._proto.status_time < 1.0

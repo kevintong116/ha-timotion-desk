@@ -29,6 +29,8 @@ class MoveKind(StrEnum):
     """What we are asking the desk to do."""
 
     TARGET = "target"
+    UP = "up"
+    DOWN = "down"
     RESET = "reset"
 
 
@@ -66,9 +68,11 @@ class MoveSupervisor:
         target_cm: float | None,
         start: DeskStatus,
         now: float,
+        limit_cm: float | None = None,
     ) -> None:
         self._kind = kind
         self._target = target_cm
+        self._limit = limit_cm
         self._started = now
         self._moved = False
         self._idle_since: float | None = None
@@ -80,10 +84,14 @@ class MoveSupervisor:
                 self._expected = Direction.UP
             elif target_cm < start.height_cm:
                 self._expected = Direction.DOWN
+        elif kind is MoveKind.UP:
+            self._expected = Direction.UP
+        elif kind is MoveKind.DOWN:
+            self._expected = Direction.DOWN
 
     def update(self, status: DeskStatus | None, status_age: float, now: float) -> Decision:
         """Judge the latest status. ``status_age`` is seconds since it arrived."""
-        limit = MAX_SECONDS_TARGET if self._kind is MoveKind.TARGET else MAX_SECONDS_RESET
+        limit = MAX_SECONDS_RESET if self._kind is MoveKind.RESET else MAX_SECONDS_TARGET
         if now - self._started > limit:
             return _abort("timed out")
         if status is None or status_age > NO_STATUS_SECONDS:
@@ -91,6 +99,8 @@ class MoveSupervisor:
 
         if self._kind is MoveKind.TARGET:
             return self._update_target(status, now)
+        if self._kind in (MoveKind.UP, MoveKind.DOWN):
+            return self._update_directional(status, now)
         return self._update_reset(status, now)
 
     def _update_target(self, status: DeskStatus, now: float) -> Decision:
@@ -110,6 +120,37 @@ class MoveSupervisor:
         # Idle.
         arrived = abs(status.height_cm - self._target) <= ARRIVAL_TOLERANCE_CM
         if not self._moved and not arrived:
+            if now - self._started > START_GRACE_SECONDS:
+                return _abort("desk did not start moving")
+            return _CONTINUE
+        if self._idle_since is None:
+            self._idle_since = now
+        if now - self._idle_since >= IDLE_CONFIRM_SECONDS:
+            return _DONE
+        return _CONTINUE
+
+    def _update_directional(self, status: DeskStatus, now: float) -> Decision:
+        if status.reset_mode:
+            return _abort("desk is in reset mode")
+        if status.collision:
+            return _abort("collision sensor triggered")
+
+        if status.moving:
+            if self._expected and status.direction is not self._expected:
+                return _abort("desk is moving the wrong way")
+            self._moved = True
+            self._idle_since = None
+            return _CONTINUE
+
+        # Idle.
+        at_limit = False
+        if self._limit is not None and status.height_cm is not None:
+            if self._kind is MoveKind.UP:
+                at_limit = status.height_cm >= self._limit - ARRIVAL_TOLERANCE_CM
+            else:
+                at_limit = status.height_cm <= self._limit + ARRIVAL_TOLERANCE_CM
+
+        if not self._moved and not at_limit:
             if now - self._started > START_GRACE_SECONDS:
                 return _abort("desk did not start moving")
             return _CONTINUE

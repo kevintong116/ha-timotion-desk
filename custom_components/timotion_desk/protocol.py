@@ -623,6 +623,24 @@ class ProtocolState:
             )
         return STOP_FRAME
 
+    def up_frame(self) -> bytes:
+        """Frame to drive the desk upward while resent."""
+        if self.protocol is Protocol.V2:
+            return p2_up_frame(
+                flags=self.p2_flags,
+                sensitivity=self.p2_sensitivity,
+            )
+        return UP_FRAME
+
+    def down_frame(self) -> bytes:
+        """Frame to drive the desk downward while resent."""
+        if self.protocol is Protocol.V2:
+            return p2_down_frame(
+                flags=self.p2_flags,
+                sensitivity=self.p2_sensitivity,
+            )
+        return DOWN_FRAME
+
     def reset_frame(self) -> bytes:
         """Frame to trigger the control box height reset."""
         if self.protocol is Protocol.V2:
