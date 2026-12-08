@@ -22,6 +22,7 @@ from .const import (
     CONF_PRESET_HEIGHT,
     CONF_PRESET_NAME,
     CONF_PRESETS,
+    CONF_PROTOCOL,
     DEFAULT_KEEP_CONNECTED,
     IDLE_DISCONNECT_SECONDS,
     RECONNECT_MIN_SECONDS,
@@ -31,13 +32,14 @@ from .protocol import (
     HEIGHT_MAX_CM,
     HEIGHT_MIN_CM,
     NOTIFY_CHAR_UUID,
-    RESET_FRAME,
+    P2_HEIGHT_MAX_CM,
+    P2_HEIGHT_MIN_CM,
+    P2_VERSION_21,
     STOP_FRAME,
     WRITE_CHAR_UUID,
     DeskStatus,
-    is_protocol2_frame,
-    move_to_frame,
-    parse_status,
+    Protocol,
+    ProtocolState,
     valid_height,
 )
 
@@ -52,7 +54,14 @@ class Preset:
     """A named height."""
 
     name: str
-    height: int
+    height: float
+
+
+def _initial_protocol(entry: ConfigEntry) -> Protocol | None:
+    raw = entry.data.get(CONF_PROTOCOL)
+    if raw in (Protocol.V1, Protocol.V2):
+        return Protocol(raw)
+    return None
 
 
 class TimotionDesk:
@@ -63,21 +72,50 @@ class TimotionDesk:
         self.entry = entry
         self.address: str = entry.data[CONF_ADDRESS]
         self.name: str = entry.title
-        self.status: DeskStatus | None = None
-        self.status_time = 0.0
+        self._proto = ProtocolState(_initial_protocol(entry))
         self.connected = False
-        self.unsupported_protocol = False  # the desk answered in "protocol 2"
         self._closed = False  # set on unload: never reconnect after that
-        self.target_cm: int | None = None  # set while a move is running
+        self.target_cm: float | None = None  # set while a move is running
 
         self._client: BleakClient | None = None
         self._listeners: set[CALLBACK_TYPE] = set()
+        self._protocol_listeners: set[CALLBACK_TYPE] = set()
         self._connect_lock = asyncio.Lock()
         self._move_lock = asyncio.Lock()
         self._stop_requested = asyncio.Event()
         self._last_attempt = 0.0
         self._idle_handle: asyncio.TimerHandle | None = None
         self._cancel_advert: CALLBACK_TYPE | None = None
+
+    # -- protocol & state --------------------------------------------------
+
+    @property
+    def protocol(self) -> Protocol | None:
+        return self._proto.protocol
+
+    @property
+    def status(self) -> DeskStatus | None:
+        return self._proto.status
+
+    @property
+    def min_height_cm(self) -> float:
+        return self._proto.min_height_cm
+
+    @property
+    def max_height_cm(self) -> float:
+        return self._proto.max_height_cm
+
+    @property
+    def active_min_height_cm(self) -> float | None:
+        return self._proto.active_min_height_cm
+
+    @property
+    def active_max_height_cm(self) -> float | None:
+        return self._proto.active_max_height_cm
+
+    @property
+    def desk_memories_cm(self) -> tuple[float | None, float | None, float | None, float | None]:
+        return self._proto.memories_cm
 
     # -- configuration -----------------------------------------------------
 
@@ -87,10 +125,18 @@ class TimotionDesk:
 
     @property
     def presets(self) -> list[Preset]:
-        return [
-            Preset(item[CONF_PRESET_NAME], int(item[CONF_PRESET_HEIGHT]))
+        items = [
+            Preset(item[CONF_PRESET_NAME], float(item[CONF_PRESET_HEIGHT]))
             for item in self.entry.options.get(CONF_PRESETS, [])
         ]
+        seen = {item.name for item in items}
+        for idx, mem_cm in enumerate(self._proto.memories_cm, start=1):
+            if mem_cm is not None:
+                name = f"Memory {idx}"
+                if name not in seen:
+                    items.append(Preset(name, mem_cm))
+                    seen.add(name)
+        return items
 
     # -- listeners ---------------------------------------------------------
 
@@ -99,6 +145,12 @@ class TimotionDesk:
         """Register for status/connection changes; returns the remover."""
         self._listeners.add(update)
         return lambda: self._listeners.discard(update)
+
+    @callback
+    def async_add_protocol_listener(self, update: CALLBACK_TYPE) -> CALLBACK_TYPE:
+        """Register for protocol detection changes; returns the remover."""
+        self._protocol_listeners.add(update)
+        return lambda: self._protocol_listeners.discard(update)
 
     @callback
     def _dispatch(self) -> None:
@@ -170,6 +222,7 @@ class TimotionDesk:
                     f"{self.name} is not in range of a Bluetooth adapter or proxy "
                     "(close the Stand Up Pls phone app, it can hold the only connection)"
                 )
+            connect_started = monotonic()
             try:
                 client = await establish_connection(
                     BleakClientWithServiceCache,
@@ -183,12 +236,29 @@ class TimotionDesk:
                 )
                 await client.start_notify(NOTIFY_CHAR_UUID, self._on_notify)
                 # The module only starts streaming status after its first write.
-                await client.write_gatt_char(WRITE_CHAR_UUID, STOP_FRAME, response=False)
+                await client.write_gatt_char(
+                    WRITE_CHAR_UUID, self._proto.wake_frame(), response=False
+                )
             except BLE_ERRORS as err:
                 raise HomeAssistantError(f"Could not connect to {self.name}: {err}") from err
             self._client = client
             self.connected = True
             self._dispatch()
+
+            for attempt in range(2):
+                await asyncio.sleep(0.2)
+                if (
+                    self._closed
+                    or self._client is None
+                    or self._proto.height_time > connect_started
+                ):
+                    break
+                try:
+                    await self._async_write(self._proto.wake_frame())
+                    if attempt == 1 and self._proto.protocol is None:
+                        await self._async_write(STOP_FRAME)
+                except HomeAssistantError:
+                    break
 
     @callback
     def _on_disconnected(self, client: BleakClient) -> None:
@@ -211,20 +281,18 @@ class TimotionDesk:
 
     @callback
     def _on_notify(self, _char: object, data: bytearray) -> None:
-        frame = bytes(data)
-        status = parse_status(frame)
-        if status is None:
-            if is_protocol2_frame(frame) and not self.unsupported_protocol:
-                self.unsupported_protocol = True
-                _LOGGER.warning(
-                    "%s speaks the newer TWD1 'protocol 2', which this integration "
-                    "does not support (only 'protocol 1' desks work)",
-                    self.name,
+        prev_protocol = self._proto.protocol
+        changed = self._proto.feed(bytes(data), monotonic())
+        new_protocol = self._proto.protocol
+        if new_protocol is not None and new_protocol != prev_protocol:
+            _LOGGER.info("%s detected TWD1 protocol %d", self.name, int(new_protocol))
+            if self.entry.data.get(CONF_PROTOCOL) != int(new_protocol):
+                self.hass.config_entries.async_update_entry(
+                    self.entry,
+                    data={**self.entry.data, CONF_PROTOCOL: int(new_protocol)},
                 )
-            return
-        changed = status != self.status
-        self.status = status
-        self.status_time = monotonic()
+            for update in list(self._protocol_listeners):
+                update()
         if changed:
             self._dispatch()
 
@@ -254,17 +322,22 @@ class TimotionDesk:
 
     # -- commands ----------------------------------------------------------
 
-    async def async_move_to(self, height_cm: int) -> None:
+    async def async_move_to(self, height_cm: float) -> None:
         """Drive to a height with the control box's own move-to-height command."""
-        if not valid_height(height_cm):
+        if self.protocol is not None:
+            min_cm, max_cm = self.min_height_cm, self.max_height_cm
+        else:
+            min_cm = min(HEIGHT_MIN_CM, P2_HEIGHT_MIN_CM)
+            max_cm = max(HEIGHT_MAX_CM, P2_HEIGHT_MAX_CM)
+        if not valid_height(height_cm, min_cm, max_cm):
             raise ServiceValidationError(
-                f"Height must be between {HEIGHT_MIN_CM} and {HEIGHT_MAX_CM} cm"
+                f"Height must be between {min_cm:g} and {max_cm:g} cm"
             )
-        await self._async_run(MoveKind.TARGET, move_to_frame(height_cm), height_cm)
+        await self._async_run(MoveKind.TARGET, height_cm)
 
     async def async_reset(self) -> None:
         """Run the control box's height reset (diagnostic; re-measures the lowest height)."""
-        await self._async_run(MoveKind.RESET, RESET_FRAME, None)
+        await self._async_run(MoveKind.RESET, None)
 
     async def async_stop(self) -> None:
         """Stop a running move; also sends a stop frame when idle."""
@@ -272,15 +345,24 @@ class TimotionDesk:
         if self._move_lock.locked():
             return  # the running move sends the stop frames itself
         await self._async_connect()
-        await self._async_write(STOP_FRAME)
+        await self._async_send_stop()
         self._touch()
 
-    async def _async_run(self, kind: MoveKind, frame: bytes, target: int | None) -> None:
+    async def _async_run(self, kind: MoveKind, target: float | None) -> None:
         self._stop_requested.set()  # ask a previous move to wind down
         async with self._move_lock:
             self._stop_requested.clear()
             await self._async_connect()
-            start = await self._async_first_status()
+            start = await self._async_first_status(require_height=(kind is MoveKind.TARGET))
+            if kind is MoveKind.TARGET:
+                assert target is not None
+                if not valid_height(target, self.min_height_cm, self.max_height_cm):
+                    raise ServiceValidationError(
+                        f"Height must be between {self.min_height_cm:g} and {self.max_height_cm:g} cm"
+                    )
+                frame = self._proto.move_to_frame(target)
+            else:
+                frame = self._proto.reset_frame()
             supervisor = MoveSupervisor(kind, target_cm=target, start=start, now=monotonic())
             self.target_cm = target
             self._dispatch()
@@ -290,7 +372,9 @@ class TimotionDesk:
                     await self._async_write(frame)
                     await asyncio.sleep(SEND_INTERVAL)
                     now = monotonic()
-                    decision = supervisor.update(self.status, now - self.status_time, now)
+                    decision = supervisor.update(
+                        self._proto.status, now - self._proto.status_time, now
+                    )
                     if decision.outcome is Outcome.DONE:
                         break
                     if decision.outcome is Outcome.ABORT:
@@ -304,31 +388,66 @@ class TimotionDesk:
             if abort:
                 raise HomeAssistantError(f"Move stopped: {abort}")
 
-    async def _async_first_status(self) -> DeskStatus:
+    async def _async_first_status(self, *, require_height: bool = True) -> DeskStatus:
         """A fresh status to start a move from.
 
-        An idle desk goes quiet: it only streams while moving or after a frame
-        from us. So if the last status is stale, ask for one (the stop frame is
-        the "tell me your height" request) and wait for the reply.
+        An idle desk goes quiet (protocol 1) or only streams limits/memories
+        without current height (protocol 2). So if the last height/status is
+        stale, send the wake/query frame and wait for a fresh reply.
         """
         deadline = monotonic() + FIRST_STATUS_TIMEOUT
-        requested = False
+        last_request = 0.0
+        attempts = 0
         while monotonic() < deadline:
-            if self.status is not None and monotonic() - self.status_time < 1.0:
-                return self.status
-            if not requested:
-                requested = True
-                await self._async_write(STOP_FRAME)
-            await asyncio.sleep(0.1)
-        if self.unsupported_protocol:
-            raise HomeAssistantError(
-                "This desk speaks the newer TWD1 'protocol 2', which this integration "
-                "does not support (only 'protocol 1' desks work)"
+            now = monotonic()
+            status = self._proto.status
+            fresh_status = status is not None and now - self._proto.status_time < 1.0
+            fresh_height = not require_height or (
+                status is not None
+                and status.height_cm is not None
+                and now - self._proto.height_time < 1.0
             )
+            if fresh_status and fresh_height:
+                assert status is not None
+                return status
+            if now - last_request >= 0.5:
+                last_request = now
+                await self._async_write(self._proto.wake_frame())
+                if attempts > 0 and self._proto.protocol is None:
+                    await self._async_write(STOP_FRAME)
+                attempts += 1
+            await asyncio.sleep(0.1)
         raise HomeAssistantError("The desk is connected but not reporting its height")
 
     async def _async_send_stop(self) -> None:
         """Best effort: a failed stop must not hide the real error."""
+        if self._proto.protocol is Protocol.V2:
+            if self._proto.p2_version == P2_VERSION_21 and (
+                self._proto.status is None or self._proto.status.moving
+            ):
+                cancel_frame = self._proto.stop_frame(cancel_auto=True)
+                for step in range(15):
+                    try:
+                        await self._async_write(cancel_frame)
+                    except HomeAssistantError:
+                        return
+                    await asyncio.sleep(SEND_INTERVAL)
+                    if (
+                        step >= 2
+                        and self._proto.status is not None
+                        and not self._proto.status.moving
+                    ):
+                        break
+
+            stop_frame = self._proto.stop_frame(cancel_auto=False)
+            for _ in range(3):
+                try:
+                    await self._async_write(stop_frame)
+                except HomeAssistantError:
+                    return
+                await asyncio.sleep(SEND_INTERVAL)
+            return
+
         for _ in range(3):
             try:
                 await self._async_write(STOP_FRAME)

@@ -6,6 +6,7 @@ CONF_KEEP_CONNECTED = "keep_connected"
 CONF_PRESETS = "presets"
 CONF_PRESET_NAME = "name"
 CONF_PRESET_HEIGHT = "height"
+CONF_PROTOCOL = "protocol"
 
 DEFAULT_KEEP_CONNECTED = True
 

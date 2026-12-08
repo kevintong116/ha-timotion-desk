@@ -24,19 +24,17 @@ from .const import (
     CONF_PRESET_HEIGHT,
     CONF_PRESET_NAME,
     CONF_PRESETS,
+    CONF_PROTOCOL,
     DEFAULT_KEEP_CONNECTED,
     DOMAIN,
 )
-from .protocol import DEVICE_NAME_PREFIX, HEIGHT_MAX_CM, HEIGHT_MIN_CM
-
-_HEIGHT_SELECTOR = selector.NumberSelector(
-    selector.NumberSelectorConfig(
-        min=HEIGHT_MIN_CM,
-        max=HEIGHT_MAX_CM,
-        step=1,
-        mode=selector.NumberSelectorMode.BOX,
-        unit_of_measurement="cm",
-    )
+from .protocol import (
+    DEVICE_NAME_PREFIX,
+    HEIGHT_MAX_CM,
+    HEIGHT_MIN_CM,
+    P2_HEIGHT_MAX_CM,
+    P2_HEIGHT_MIN_CM,
+    Protocol,
 )
 
 
@@ -125,19 +123,39 @@ class TimotionDeskOptionsFlow(OptionsFlowWithReload):
     def _save(self, **changes: Any) -> ConfigFlowResult:
         return self.async_create_entry(data={**self.config_entry.options, **changes})
 
-    @staticmethod
-    def _clean(user_input: dict[str, Any]) -> dict[str, Any]:
-        return {
-            CONF_PRESET_NAME: user_input[CONF_PRESET_NAME].strip(),
-            CONF_PRESET_HEIGHT: int(round(user_input[CONF_PRESET_HEIGHT])),
-        }
+    def _height_bounds(self) -> tuple[float, float, float]:
+        desk = getattr(self.config_entry, "runtime_data", None)
+        if desk is not None:
+            step = 0.1 if desk.protocol is Protocol.V2 else 1
+            return (desk.min_height_cm, desk.max_height_cm, step)
+        if self.config_entry.data.get(CONF_PROTOCOL) == Protocol.V2:
+            return (P2_HEIGHT_MIN_CM, P2_HEIGHT_MAX_CM, 0.1)
+        return (HEIGHT_MIN_CM, HEIGHT_MAX_CM, 1)
 
     @staticmethod
-    def _preset_schema(name: str = "", height: int = 74) -> vol.Schema:
+    def _clean(user_input: dict[str, Any]) -> dict[str, Any]:
+        height = round(float(user_input[CONF_PRESET_HEIGHT]), 1)
+        return {
+            CONF_PRESET_NAME: user_input[CONF_PRESET_NAME].strip(),
+            CONF_PRESET_HEIGHT: int(height) if height.is_integer() else height,
+        }
+
+    def _preset_schema(self, name: str = "", height: float = 74) -> vol.Schema:
+        min_cm, max_cm, step = self._height_bounds()
+        default_height = min(max(height, min_cm), max_cm)
+        height_selector = selector.NumberSelector(
+            selector.NumberSelectorConfig(
+                min=min_cm,
+                max=max_cm,
+                step=step,
+                mode=selector.NumberSelectorMode.BOX,
+                unit_of_measurement="cm",
+            )
+        )
         return vol.Schema(
             {
                 vol.Required(CONF_PRESET_NAME, default=name): selector.TextSelector(),
-                vol.Required(CONF_PRESET_HEIGHT, default=height): _HEIGHT_SELECTOR,
+                vol.Required(CONF_PRESET_HEIGHT, default=default_height): height_selector,
             }
         )
 

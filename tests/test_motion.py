@@ -101,5 +101,59 @@ class ResetTests(unittest.TestCase):
         self.assertEqual(decision.outcome, m.Outcome.ABORT)
 
 
+class Protocol2MoveTests(unittest.TestCase):
+    @staticmethod
+    def _s1(height_cm: float, b4: int, err: int = 0) -> bytes:
+        mm = round(height_cm * 10)
+        body = bytes((0x9D, 0x01, 0x70, 0x00, b4, 0x64, mm >> 8, mm & 0xFF, err, 0, 0, 0, 0))
+        return body + bytes((p.p2_checksum(body),))
+
+    def test_fractional_down_move_completes_on_9d02_transition(self):
+        state = p.ProtocolState()
+        state.feed(self._s1(89.8, 0x05), 0.0)
+        assert state.status is not None
+        sup = m.MoveSupervisor(m.MoveKind.TARGET, target_cm=82.7, start=state.status, now=0.0)
+
+        now = 0.0
+        decision = m.Decision(m.Outcome.CONTINUE)
+        # Moving down frames from 89.8 down to 82.7 (0x25 = motor down)
+        for h in (89.5, 88.0, 86.2, 84.4, 83.1, 82.7):
+            now += 0.1
+            state.feed(self._s1(h, 0x25), now)
+            decision = sup.update(state.status, now - state.status_time, now)
+            self.assertEqual(decision.outcome, m.Outcome.CONTINUE)
+
+        # Real desk transitions directly to 9D 02 idle without an idle 9D 01
+        s2 = bytes.fromhex("9d027000056402980450029802c4032b04512a")
+        for _ in range(15):
+            now += 0.1
+            state.feed(s2, now)
+            decision = sup.update(state.status, now - state.status_time, now)
+            if decision.outcome is not m.Outcome.CONTINUE:
+                break
+        self.assertEqual(decision.outcome, m.Outcome.DONE)
+        assert state.status is not None
+        self.assertEqual(state.status.height_cm, 82.7)
+
+    def test_small_fractional_move_74_0_to_74_5(self):
+        decision, _ = run(
+            target_sup(74.0, 74.5),
+            [st(74.0), st(74.2, D.UP), st(74.5, D.UP)] + [st(74.5)] * 15,
+        )
+        self.assertEqual(decision.outcome, m.Outcome.DONE)
+
+    def test_protocol2_collision_aborts(self):
+        state = p.ProtocolState()
+        state.feed(self._s1(85.0, 0x05), 0.0)
+        assert state.status is not None
+        sup = m.MoveSupervisor(m.MoveKind.TARGET, target_cm=75.0, start=state.status, now=0.0)
+        state.feed(self._s1(84.0, 0x25), 0.1)
+        self.assertEqual(sup.update(state.status, 0.0, 0.1).outcome, m.Outcome.CONTINUE)
+        state.feed(self._s1(83.8, 0x25, err=0x10), 0.2)  # t-touch collision bit
+        decision = sup.update(state.status, 0.0, 0.2)
+        self.assertEqual(decision.outcome, m.Outcome.ABORT)
+        self.assertIn("collision", decision.reason)
+
+
 if __name__ == "__main__":
     unittest.main()

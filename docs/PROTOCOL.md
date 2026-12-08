@@ -7,11 +7,11 @@ established.
 
 Evidence levels used below:
 
-- **Verified** — observed on a real desk (Ergonice frame, TiMotion TC15S-Z73
-  control box, TDH18P handset, TWD1 module).
-- **App** — read from the phone app's own code (the Stand Up Pls APK, decompiled
-  from a copy installed on the author's phone, for interoperability; none of its
-  code is included here).
+- **Verified** — observed on real desks: Protocol 1 (Ergonice frame, TiMotion
+  TC15S-Z73 control box, TDH18P handset, TWD1 module) and Protocol 2 (TiMotion
+  TC15S control box, TDH6PR handset, TWD1 module, captured via BTSnoop logs).
+- **App** — established for interoperability from the official mobile apps
+  (*Stand Up Pls* and *Smart-Move*); none of their code is included here.
 - **Derived** — follows from the two above but was not exercised on its own.
 
 ## Transport
@@ -122,16 +122,110 @@ The phone app's own "M1/M2" are numbers stored on the phone (`SharedPreferences`
 keys `m1`/`m2`); it drives to them with the move-to-height command (**App**). They
 are unrelated to the handset's slots.
 
-### Protocol 2
+## Protocol 2
 
-Newer modules speak a richer protocol the app also understands (**App**, not seen
-on a real desk): frames start with `9D`, are 11 / 14 / 19 bytes long (byte 1 =
-`00` settings, `01` status 1, `02` status 2) and carry product id, minimum and
-maximum height, battery, motor and T-Touch flags, error codes, **limits and the
-four memory heights**. It is requested with `DD 01 00 00 00 00 00 00` and uses a
-7-bit checksum over bytes 2…n-2. **The integration does not support these desks**: it only decodes
-protocol 1, detects protocol-2 frames and says so in the log. A desk that speaks
-it would let a future version read its slots; PRs with captures are welcome.
+Newer TWD1 modules (and integrated BLE TC15S variants) speak a richer protocol
+with 1 mm height resolution, hardware/user limits, and the four saved handset
+memory slots.
+
+### Handshake and checksum
+
+- **Initial query frame (`DD 01 00 00 00 00 00 00`)**: sent after enabling
+  notifications to wake the module and solicit `9D 00`, `9D 01`, and `9D 02`
+  frames (**Verified**). On Protocol 1 modules this frame triggers an ordinary
+  5-byte status reply (**Verified**), making it safe for auto-detection.
+- **Checksum (TX & RX)**: `sum(frame[2:-1]) & 0x7F` — 7-bit masked sum over
+  bytes `2` through `n - 2` (excluding header bytes `0..1` and checksum byte
+  `n - 1`) (**Verified**).
+
+### Sub-versions (2.0 vs 2.1)
+
+The high nibble of `9D 00` byte 3 identifies the 16-bit integer encoding (**App**):
+
+- **`20` (`(byte3 >> 4) == 0`)**: 14-bit values packed as two 7-bit bytes
+  (`((hi & 0x7F) << 7) | (lo & 0x7F)`, encoded as `(mm >> 7) & 0x7F`, `mm & 0x7F`).
+- **`21` (`(byte3 >> 4) != 0`, e.g. `0x12`)**: standard 16-bit big-endian
+  values (`(hi << 8) | lo`), plus support for the `0x80` stop-auto-move bit.
+  (**Verified** on TC15S + TDH6PR + TWD1.)
+
+### Commands (host → desk, 8 bytes)
+
+```
+DD 00 <b2> <slot> <height_hi> <height_lo> <b6> <checksum>
+```
+
+- **Byte 2 (`b2`)**: `(flags & 0x70) | stop_auto_bit | cmd_nibble`:
+  - Echoes settings bits from the desk (`0x10` upper limit set, `0x20` lower
+    limit set, `0x40` memory auto-movement enabled) so commands never clear
+    existing desk settings (**Verified** / **App**).
+  - `0x80` (Protocol 2.1 only): cancel an active automatic memory move
+    (`DD 00 F0 00 00 00 <sens> <sum>`) (**Verified**).
+  - Low nibble command: `00` stop / memory move, `01` up, `02` down, `03` reset,
+    `04` move to upper limit, `08` move to lower limit (**Verified** / **App**).
+- **Byte 3 (`slot`)**: `00` for stop/up/down/reset; `01`/`02`/`04`/`08` for
+  M1–M4 (`01` is used for move-to-target-height and does not overwrite stored
+  handset memories) (**Verified** / **App**).
+- **Bytes 4–5**: target height in millimetres (encoded per sub-version; `00 00`
+  otherwise).
+- **Byte 6 (`b6`)**: echoed t-touch sensitivity (`& 0x0F`); bits `0x10` / `0x20`
+  / `0x40` optionally request Status 1 / Status 2 / Settings (**App**).
+
+Verified command examples (with `flags = 0x70`, `sensitivity = 5`):
+- Stop: `DD 00 70 00 00 00 05 75`
+- Cancel auto-move (2.1): `DD 00 F0 00 00 00 05 75`
+- Up / Down / Reset: `DD 00 71 00 00 00 05 76` / `DD 00 72 00 00 00 05 77` / `DD 00 73 00 00 00 05 78`
+- Move to 77.4 cm (`774` mm = `0x0306`) via slot 1: `DD 00 70 01 03 06 05 7F`
+
+**Stopping an active move:** When `flags & 0x40` (memory auto-move) is active on
+Protocol 2.1, a plain `DD 00 70 ...` does not stop the move; send `DD 00 F0 ...`
+(`stop_auto=True`) every 100 ms until the desk reports idle, then send normal
+stop frames (`DD 00 70 ...`) (**Verified** / **App**).
+
+### Notifications (desk → host)
+
+All valid notifications start with `0x9D`, have length 11, 14, or 19 matching
+byte 1 (`00`, `01`, `02`), and pass the 7-bit checksum (**Verified**).
+
+#### `9D 00` — Settings (11 bytes)
+
+- Byte 2: `& 0x0F` default sensitivity, `& 0x10` supports upper/lower limits,
+  `& 0x20` supports t-touch.
+- Byte 3: `(b3 >> 4)` sub-version (`0` = 2.0, else 2.1), `b3 & 0x0F` motor count.
+- Bytes 4–5: product ID.
+- Bytes 6–7: factory minimum height (mm).
+- Bytes 8–9: factory maximum height (mm).
+
+Captured example: `9D 00 35 12 00 04 02 94 05 1E 04` (sub-version 2.1, 2
+motors, 66.0–131.0 cm). **Verified.**
+
+#### `9D 01` — Status 1 (14 bytes, sent on query and while moving)
+
+- Byte 2 (`flags1`): `& 0x70` active settings (`0x10` upper limit, `0x20` lower
+  limit, `0x40` auto-move).
+- Byte 3 (`flags2`): `0x20` at upper limit, `0x40` at lower limit.
+- Byte 4 (`flags3`): `& 0x0F` sensitivity, `0x10` motor up, `0x20` motor down,
+  `0x40` handset pressing.
+- Byte 5: battery level (`0–100`).
+- Bytes 6–7: current desk height in mm (e.g. `02 C5` = `709` mm = `70.9` cm).
+- Byte 8 (`error`): `0x01` reset mode, `0x02` overheat, `0x04` imbalance,
+  `0x08` collision, `0x10` t-touch anti-collision (**App**). When `0x01` is set,
+  the desk is in reset mode and height is not valid.
+- Bytes 9–12: per-motor fault flags (**App**).
+
+#### `9D 02` — Status 2 (19 bytes, streamed continuously while idle)
+
+- Bytes 2–5: same `flags1`, `flags2`, `flags3`, and `battery` as `9D 01`.
+- Bytes 6–7: configured lower soft limit in mm (e.g. `02 98` = `66.4` cm).
+- Bytes 8–9: configured upper soft limit in mm (e.g. `04 50` = `110.4` cm).
+- Bytes 10–17: four saved handset memory slots M1–M4 (2 bytes each, mm).
+  Captured example: `9D 02 70 00 05 64 02 98 04 50 02 98 02 C4 03 2B 04 51 2A`
+  (limits 66.4–110.4 cm, memories 66.4 / 70.8 / 81.1 / 110.5 cm). **Verified.**
+
+Because `9D 02` does not carry current height and an arrival can transition
+directly from moving `9D 01` to idle `9D 02`, the integration preserves the
+most recent `9D 01` height across `9D 02` updates while refreshing status
+liveness, and re-queries `DD 01 ...` for a fresh `9D 01` height before starting
+a new move after idle periods (**Verified**).
 
 ## Handset serial line (not Bluetooth)
 

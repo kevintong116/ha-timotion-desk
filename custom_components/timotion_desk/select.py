@@ -40,10 +40,14 @@ class PresetSelect(TimotionDeskEntity, SelectEntity):
         status = self.desk.status
         if status is None or status.height_cm is None or status.moving:
             return None
-        for preset in self.desk.presets:
-            if abs(preset.height - status.height_cm) <= PRESET_MATCH_TOLERANCE_CM:
-                return preset.name
-        return None
+        matches = [
+            preset
+            for preset in self.desk.presets
+            if abs(preset.height - status.height_cm) <= PRESET_MATCH_TOLERANCE_CM
+        ]
+        if not matches:
+            return None
+        return min(matches, key=lambda preset: abs(preset.height - status.height_cm)).name
 
     async def async_select_option(self, option: str) -> None:
         for preset in self.desk.presets:

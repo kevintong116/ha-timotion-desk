@@ -63,7 +63,7 @@ class MoveSupervisor:
         self,
         kind: MoveKind,
         *,
-        target_cm: int | None,
+        target_cm: float | None,
         start: DeskStatus,
         now: float,
     ) -> None:
