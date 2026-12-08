@@ -25,6 +25,7 @@ from .const import (
     CONF_PROTOCOL,
     DEFAULT_KEEP_CONNECTED,
     IDLE_DISCONNECT_SECONDS,
+    RECONNECT_INITIAL_SECONDS,
     RECONNECT_MIN_SECONDS,
 )
 from .motion import SEND_INTERVAL, MoveKind, MoveSupervisor, Outcome
@@ -83,8 +84,13 @@ class TimotionDesk:
         self._connect_lock = asyncio.Lock()
         self._move_lock = asyncio.Lock()
         self._stop_requested = asyncio.Event()
-        self._last_attempt = 0.0
+        self._last_attempt: float | None = None
+        self._has_connected = False
+        self._ble_missing = False
         self._idle_handle: asyncio.TimerHandle | None = None
+        self._reconnect_handle: asyncio.TimerHandle | None = None
+        self._reconnect_at: float | None = None
+        self._connect_task: asyncio.Task[None] | None = None
         self._cancel_advert: CALLBACK_TYPE | None = None
 
     # -- protocol & state --------------------------------------------------
@@ -178,35 +184,89 @@ class TimotionDesk:
             self._cancel_advert = None
         self._stop_requested.set()
         self._cancel_idle()
+        self._cancel_reconnect()
+        if self._connect_task is not None and not self._connect_task.done():
+            self._connect_task.cancel()
+            try:
+                await self._connect_task
+            except asyncio.CancelledError:
+                pass
+            self._connect_task = None
         await self._async_disconnect()
 
     # -- connection --------------------------------------------------------
+
+    def _cancel_reconnect(self) -> None:
+        if self._reconnect_handle is not None:
+            self._reconnect_handle.cancel()
+            self._reconnect_handle = None
+        self._reconnect_at = None
+
+    @callback
+    def _on_reconnect_timer(self) -> None:
+        self._reconnect_handle = None
+        self._reconnect_at = None
+        if self.keep_connected and not self.connected and not self._closed:
+            self._schedule_connect()
 
     @callback
     def _async_on_advertisement(
         self, service_info: bluetooth.BluetoothServiceInfoBleak, change: bluetooth.BluetoothChange
     ) -> None:
-        if self.keep_connected and not self.connected:
-            self._schedule_connect()
+        if self.keep_connected and not self.connected and not self._closed:
+            if self._ble_missing:
+                self._ble_missing = False
+                self._schedule_connect(delay=0.0)
+            else:
+                self._schedule_connect()
 
     @callback
-    def _schedule_connect(self) -> None:
+    def _schedule_connect(self, *, delay: float | None = None) -> None:
         if (
             self._closed
+            or self.connected
+            or not self.keep_connected
             or self._connect_lock.locked()
-            or monotonic() - self._last_attempt < RECONNECT_MIN_SECONDS
+            or (self._connect_task is not None and not self._connect_task.done())
         ):
             return
-        self._last_attempt = monotonic()
-        self.entry.async_create_background_task(
-            self.hass, self._async_try_connect(), f"{self.address} connect"
-        )
+        now = monotonic()
+        if delay is not None:
+            wait = max(0.0, delay)
+        elif self._last_attempt is None:
+            wait = 0.0
+        else:
+            min_gap = RECONNECT_INITIAL_SECONDS if not self._has_connected else RECONNECT_MIN_SECONDS
+            wait = max(0.0, min_gap - (now - self._last_attempt))
+
+        if wait == 0.0:
+            self._cancel_reconnect()
+            self._last_attempt = now
+            self._connect_task = self.entry.async_create_background_task(
+                self.hass, self._async_try_connect(), f"{self.address} connect"
+            )
+            return
+
+        target_at = now + wait
+        if self._reconnect_handle is not None and (
+            self._reconnect_at is None or target_at >= self._reconnect_at
+        ):
+            return
+        self._cancel_reconnect()
+        self._reconnect_at = target_at
+        self._reconnect_handle = self.hass.loop.call_later(wait, self._on_reconnect_timer)
 
     async def _async_try_connect(self) -> None:
+        current = asyncio.current_task()
         try:
             await self._async_connect()
         except HomeAssistantError as err:
             _LOGGER.debug("Could not connect to %s: %s", self.address, err)
+        finally:
+            if self._connect_task is current:
+                self._connect_task = None
+            if self.keep_connected and not self.connected and not self._closed:
+                self._schedule_connect()
 
     async def _async_connect(self) -> None:
         async with self._connect_lock:
@@ -218,11 +278,14 @@ class TimotionDesk:
                 self.hass, self.address, connectable=True
             )
             if ble_device is None:
+                self._ble_missing = True
                 raise HomeAssistantError(
                     f"{self.name} is not in range of a Bluetooth adapter or proxy "
                     "(close the Stand Up Pls phone app, it can hold the only connection)"
                 )
+            self._ble_missing = False
             connect_started = monotonic()
+            client: BleakClient | None = None
             try:
                 client = await establish_connection(
                     BleakClientWithServiceCache,
@@ -234,15 +297,26 @@ class TimotionDesk:
                         self.hass, self.address, connectable=True
                     ),
                 )
+                if self._closed:
+                    raise HomeAssistantError(f"{self.name} is being unloaded")
                 await client.start_notify(NOTIFY_CHAR_UUID, self._on_notify)
                 # The module only starts streaming status after its first write.
                 await client.write_gatt_char(
                     WRITE_CHAR_UUID, self._proto.wake_frame(), response=False
                 )
-            except BLE_ERRORS as err:
-                raise HomeAssistantError(f"Could not connect to {self.name}: {err}") from err
+            except BaseException as err:
+                if client is not None:
+                    try:
+                        await client.disconnect()
+                    except BLE_ERRORS:
+                        pass
+                if isinstance(err, BLE_ERRORS):
+                    raise HomeAssistantError(f"Could not connect to {self.name}: {err}") from err
+                raise
             self._client = client
             self.connected = True
+            self._has_connected = True
+            self._cancel_reconnect()
             self._dispatch()
 
             for attempt in range(2):
@@ -262,6 +336,8 @@ class TimotionDesk:
 
     @callback
     def _on_disconnected(self, client: BleakClient) -> None:
+        if self._client is not client:
+            return
         self._client = None
         self.connected = False
         if self._closed:
@@ -271,13 +347,16 @@ class TimotionDesk:
             self._schedule_connect()
 
     async def _async_disconnect(self) -> None:
+        was_connected = self.connected
         client, self._client = self._client, None
+        self.connected = False
         if client is not None:
             try:
                 await client.disconnect()
             except BLE_ERRORS:
                 pass
-        self.connected = False
+        if was_connected and not self._closed:
+            self._dispatch()
 
     @callback
     def _on_notify(self, _char: object, data: bytearray) -> None:
