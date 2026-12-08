@@ -15,6 +15,8 @@ DEFAULT_KEEP_CONNECTED = True
 IDLE_DISCONNECT_SECONDS = 30.0
 # Minimum time between automatic reconnect attempts.
 RECONNECT_MIN_SECONDS = 15.0
+# Short first retry delay after startup/reload before backing off.
+RECONNECT_INITIAL_SECONDS = 3.0
 # A select preset counts as "current" when the desk is within this many cm.
 PRESET_MATCH_TOLERANCE_CM = 1
 
