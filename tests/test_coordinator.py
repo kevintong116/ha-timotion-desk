@@ -80,20 +80,25 @@ class FakeEntry:
         address: str = "AA:BB:CC:DD:EE:FF",
         title: str = "stand UP- 9145",
         options: dict | None = None,
+        data: dict | None = None,
     ) -> None:
-        self.data = {"address": address}
+        self.data = {"address": address, **(data or {})}
         self.title = title
         self.options = dict(options or {})
         self.tasks: list[asyncio.Task] = []
+        self.unload_callbacks: list = []
 
     def async_create_background_task(self, hass: FakeHass, coro, name: str) -> asyncio.Task:
         task = hass.loop.create_task(coro, name=name)
         self.tasks.append(task)
         return task
 
+    def async_on_unload(self, cb) -> None:
+        self.unload_callbacks.append(cb)
+
 
 def _load_coordinator_with_stubs():
-    """Import coordinator.py inside an isolated sys.modules stub context."""
+    """Import coordinator & platforms inside an isolated sys.modules stub context."""
     bleak_mod = types.ModuleType("bleak")
     bleak_mod.BleakClient = FakeBleakClient
 
@@ -128,7 +133,7 @@ def _load_coordinator_with_stubs():
         SET_POSITION = 4
         STOP = 8
 
-    class FakeCoverEntity:
+    class FakeBaseEntity:
         def async_write_ha_state(self) -> None:
             pass
 
@@ -137,9 +142,32 @@ def _load_coordinator_with_stubs():
 
     ha_cover = types.ModuleType("homeassistant.components.cover")
     ha_cover.ATTR_POSITION = "position"
-    ha_cover.CoverEntity = FakeCoverEntity
+    ha_cover.CoverEntity = FakeBaseEntity
     ha_cover.CoverEntityFeature = FakeCoverEntityFeature
     ha_comp.cover = ha_cover
+
+    class FakeSensorDeviceClass(StrEnum):
+        DISTANCE = "distance"
+        ENUM = "enum"
+
+    class FakeSensorStateClass(StrEnum):
+        MEASUREMENT = "measurement"
+
+    ha_sensor = types.ModuleType("homeassistant.components.sensor")
+    ha_sensor.SensorDeviceClass = FakeSensorDeviceClass
+    ha_sensor.SensorEntity = FakeBaseEntity
+    ha_sensor.SensorStateClass = FakeSensorStateClass
+    ha_comp.sensor = ha_sensor
+
+    class FakeBinarySensorDeviceClass(StrEnum):
+        MOVING = "moving"
+        PROBLEM = "problem"
+        CONNECTIVITY = "connectivity"
+
+    ha_bsensor = types.ModuleType("homeassistant.components.binary_sensor")
+    ha_bsensor.BinarySensorDeviceClass = FakeBinarySensorDeviceClass
+    ha_bsensor.BinarySensorEntity = FakeBaseEntity
+    ha_comp.binary_sensor = ha_bsensor
 
     ha_ce = types.ModuleType("homeassistant.config_entries")
 
@@ -156,9 +184,18 @@ def _load_coordinator_with_stubs():
         SELECT = "select"
         SENSOR = "sensor"
 
+    class FakeEntityCategory(StrEnum):
+        CONFIG = "config"
+        DIAGNOSTIC = "diagnostic"
+
+    class FakeUnitOfLength(StrEnum):
+        CENTIMETERS = "cm"
+
     ha_const = types.ModuleType("homeassistant.const")
     ha_const.CONF_ADDRESS = "address"
     ha_const.Platform = FakePlatform
+    ha_const.EntityCategory = FakeEntityCategory
+    ha_const.UnitOfLength = FakeUnitOfLength
 
     ha_core = types.ModuleType("homeassistant.core")
     ha_core.CALLBACK_TYPE = object
@@ -182,15 +219,7 @@ def _load_coordinator_with_stubs():
     ha_dr.DeviceInfo = lambda **kwargs: dict(kwargs)
 
     ha_entity = types.ModuleType("homeassistant.helpers.entity")
-
-    class FakeEntity:
-        def async_write_ha_state(self) -> None:
-            pass
-
-        def async_on_remove(self, func) -> None:
-            pass
-
-    ha_entity.Entity = FakeEntity
+    ha_entity.Entity = FakeBaseEntity
 
     ha_ep = types.ModuleType("homeassistant.helpers.entity_platform")
     ha_ep.AddConfigEntryEntitiesCallback = object
@@ -213,7 +242,9 @@ def _load_coordinator_with_stubs():
         "homeassistant": ha_mod,
         "homeassistant.components": ha_comp,
         "homeassistant.components.bluetooth": ha_bt,
+        "homeassistant.components.binary_sensor": ha_bsensor,
         "homeassistant.components.cover": ha_cover,
+        "homeassistant.components.sensor": ha_sensor,
         "homeassistant.config_entries": ha_ce,
         "homeassistant.const": ha_const,
         "homeassistant.core": ha_core,
@@ -229,13 +260,29 @@ def _load_coordinator_with_stubs():
         spec.loader.exec_module(pkg_mod)
         coord = importlib.import_module(f"{pkg_name}.coordinator")
         const = importlib.import_module(f"{pkg_name}.const")
+        protocol_mod = importlib.import_module(f"{pkg_name}.protocol")
         cover_mod = importlib.import_module(f"{pkg_name}.cover")
+        sensor_mod = importlib.import_module(f"{pkg_name}.sensor")
+        binary_sensor_mod = importlib.import_module(f"{pkg_name}.binary_sensor")
 
     for key in list(sys.modules):
         if key == pkg_name or key.startswith(f"{pkg_name}."):
             sys.modules.pop(key, None)
 
-    return coord, const, cover_mod, bleak_retry, ha_bt, ha_cover, pkg_mod
+    return types.SimpleNamespace(
+        coord=coord,
+        const=const,
+        protocol=protocol_mod,
+        cover=cover_mod,
+        sensor=sensor_mod,
+        binary_sensor=binary_sensor_mod,
+        bleak_retry=bleak_retry,
+        ha_bt=ha_bt,
+        ha_cover=ha_cover,
+        ha_const=ha_const,
+        ha_sensor=ha_sensor,
+        pkg=pkg_mod,
+    )
 
 
 # Real captured Protocol 2 Status 1 reply (70.9 cm idle) so wake retry exits immediately.
@@ -244,15 +291,11 @@ _P2_STATUS1_FRAME = bytes.fromhex("9d017000056402c5000000000020")
 
 class CoordinatorReconnectTests(unittest.IsolatedAsyncioTestCase):
     async def asyncSetUp(self) -> None:
-        (
-            self.coord,
-            self.const,
-            self.cover_mod,
-            self.bleak_retry,
-            self.ha_bt,
-            self.ha_cover,
-            self.pkg_mod,
-        ) = _load_coordinator_with_stubs()
+        env = _load_coordinator_with_stubs()
+        self.coord = env.coord
+        self.const = env.const
+        self.bleak_retry = env.bleak_retry
+        self.ha_bt = env.ha_bt
         self.coord.RECONNECT_INITIAL_SECONDS = 0.02
         self.coord.RECONNECT_MIN_SECONDS = 0.05
         self.hass = FakeHass(asyncio.get_running_loop())
@@ -489,15 +532,14 @@ def _p1_s(height_cm: int, status: int = 0x40) -> bytes:
 
 class CoverAndMoveTests(unittest.IsolatedAsyncioTestCase):
     async def asyncSetUp(self) -> None:
-        (
-            self.coord,
-            self.const,
-            self.cover_mod,
-            self.bleak_retry,
-            self.ha_bt,
-            self.ha_cover,
-            self.pkg_mod,
-        ) = _load_coordinator_with_stubs()
+        env = _load_coordinator_with_stubs()
+        self.coord = env.coord
+        self.const = env.const
+        self.cover_mod = env.cover
+        self.bleak_retry = env.bleak_retry
+        self.ha_bt = env.ha_bt
+        self.ha_cover = env.ha_cover
+        self.pkg_mod = env.pkg
         self.coord.SEND_INTERVAL = 0.005
         self.hass = FakeHass(asyncio.get_running_loop())
         self.ble_device = object()
@@ -767,6 +809,187 @@ class CoverAndMoveTests(unittest.IsolatedAsyncioTestCase):
         # Should return promptly without waiting FIRST_STATUS_TIMEOUT (3s) or raising
         await asyncio.wait_for(move_task, timeout=0.5)
         await desk.async_shutdown()
+
+
+class DiagnosticEntitiesTests(unittest.IsolatedAsyncioTestCase):
+    async def asyncSetUp(self) -> None:
+        self.env = _load_coordinator_with_stubs()
+        self.hass = FakeHass(asyncio.get_running_loop())
+
+    def _make_desk(self, *, protocol: int | None = None):
+        data = {self.env.const.CONF_PROTOCOL: protocol} if protocol is not None else None
+        entry = FakeEntry(data=data)
+        desk = self.env.coord.TimotionDesk(self.hass, entry)
+        entry.runtime_data = desk
+        return entry, desk
+
+    @staticmethod
+    def _by_key(entities) -> dict[str, object]:
+        return {e._attr_translation_key: e for e in entities}
+
+    async def test_protocol1_does_not_add_protocol2_diagnostic_entities(self) -> None:
+        entry, desk = self._make_desk(protocol=int(self.env.protocol.Protocol.V1))
+        sensors = []
+        binary_sensors = []
+        await self.env.sensor.async_setup_entry(self.hass, entry, sensors.extend)
+        await self.env.binary_sensor.async_setup_entry(
+            self.hass, entry, binary_sensors.extend
+        )
+        self.assertEqual(set(self._by_key(sensors)), {"height", "state"})
+        self.assertEqual(
+            set(self._by_key(binary_sensors)), {"moving", "collision", "connected"}
+        )
+
+        # Even starting with protocol=None, detecting Protocol 1 must not add P2 entities
+        entry2, desk2 = self._make_desk(protocol=None)
+        sensors2 = []
+        binary_sensors2 = []
+        await self.env.sensor.async_setup_entry(self.hass, entry2, sensors2.extend)
+        await self.env.binary_sensor.async_setup_entry(
+            self.hass, entry2, binary_sensors2.extend
+        )
+        desk2._on_notify(None, bytearray(bytes.fromhex("9940016f49")))
+        self.assertEqual(set(self._by_key(sensors2)), {"height", "state"})
+        self.assertEqual(
+            set(self._by_key(binary_sensors2)), {"moving", "collision", "connected"}
+        )
+
+    async def test_protocol2_registers_all_diagnostic_entities_immediately(self) -> None:
+        entry, _ = self._make_desk(protocol=int(self.env.protocol.Protocol.V2))
+        sensors = []
+        binary_sensors = []
+        await self.env.sensor.async_setup_entry(self.hass, entry, sensors.extend)
+        await self.env.binary_sensor.async_setup_entry(
+            self.hass, entry, binary_sensors.extend
+        )
+
+        self.assertEqual(
+            set(self._by_key(sensors)),
+            {
+                "height",
+                "state",
+                "min_height",
+                "max_height",
+                "collision_sensitivity",
+                "error",
+                "memory_1",
+                "memory_2",
+                "memory_3",
+                "memory_4",
+            },
+        )
+        self.assertEqual(
+            set(self._by_key(binary_sensors)),
+            {
+                "moving",
+                "collision",
+                "connected",
+                "handset_pressing",
+                "lower_limit_reached",
+                "upper_limit_reached",
+            },
+        )
+
+    async def test_dynamic_protocol2_detection_adds_entities_once_with_expected_values(self) -> None:
+        entry, desk = self._make_desk(protocol=None)
+        sensors = []
+        binary_sensors = []
+        await self.env.sensor.async_setup_entry(self.hass, entry, sensors.extend)
+        await self.env.binary_sensor.async_setup_entry(
+            self.hass, entry, binary_sensors.extend
+        )
+        self.assertEqual(len(sensors), 2)
+        self.assertEqual(len(binary_sensors), 3)
+
+        # Protocol 2 detected dynamically on 9D 02 notification
+        desk._on_notify(None, bytearray(_P2_STATUS2_FRAME))
+        self.assertEqual(len(sensors), 10)
+        self.assertEqual(len(binary_sensors), 6)
+
+        # Further notifications must not register duplicates
+        desk._on_notify(None, bytearray(_P2_STATUS1_FRAME))
+        self.assertEqual(len(sensors), 10)
+        self.assertEqual(len(binary_sensors), 6)
+
+        s_map = self._by_key(sensors)
+        b_map = self._by_key(binary_sensors)
+        addr = entry.data["address"]
+        diag = self.env.ha_const.EntityCategory.DIAGNOSTIC
+
+        # Metadata checks for sensors
+        sens = s_map["collision_sensitivity"]
+        self.assertEqual(sens._attr_entity_category, diag)
+        self.assertEqual(sens._attr_unique_id, f"{addr}_collision_sensitivity")
+        self.assertEqual(sens._attr_icon, "mdi:vibrate")
+
+        err = s_map["error"]
+        self.assertEqual(err._attr_entity_category, diag)
+        self.assertEqual(err._attr_unique_id, f"{addr}_error")
+        self.assertEqual(err._attr_device_class, self.env.ha_sensor.SensorDeviceClass.ENUM)
+        self.assertEqual(err._attr_options, list(self.env.protocol.P2_ERROR_STATES))
+
+        for slot in range(1, 5):
+            mem = s_map[f"memory_{slot}"]
+            self.assertEqual(mem._attr_entity_category, diag)
+            self.assertEqual(mem._attr_unique_id, f"{addr}_memory_{slot}")
+            self.assertEqual(mem._attr_icon, f"mdi:numeric-{slot}-box-outline")
+            self.assertEqual(mem._attr_device_class, self.env.ha_sensor.SensorDeviceClass.DISTANCE)
+            self.assertEqual(
+                mem._attr_native_unit_of_measurement, self.env.ha_const.UnitOfLength.CENTIMETERS
+            )
+            self.assertEqual(mem._attr_suggested_display_precision, 1)
+
+        # Metadata checks for diagnostic binary sensors (no device_class -> On/Off)
+        for key, icon in (
+            ("handset_pressing", "mdi:gesture-tap-button"),
+            ("lower_limit_reached", "mdi:arrow-collapse-down"),
+            ("upper_limit_reached", "mdi:arrow-collapse-up"),
+        ):
+            bs = b_map[key]
+            self.assertEqual(bs._attr_entity_category, diag)
+            self.assertEqual(bs._attr_unique_id, f"{addr}_{key}")
+            self.assertEqual(bs._attr_icon, icon)
+            self.assertFalse(hasattr(bs, "_attr_device_class"))
+
+        # Live values right after _P2_STATUS2_FRAME + _P2_STATUS1_FRAME
+        self.assertEqual(sens.native_value, 5)
+        self.assertEqual(err.native_value, "ok")
+        self.assertEqual(err.icon, "mdi:check-circle")
+        self.assertEqual(
+            [s_map[f"memory_{i}"].native_value for i in range(1, 5)],
+            [66.4, 70.8, 81.1, 110.5],
+        )
+        self.assertFalse(b_map["handset_pressing"].is_on)
+        self.assertFalse(b_map["lower_limit_reached"].is_on)
+        self.assertFalse(b_map["upper_limit_reached"].is_on)
+
+        # Overheat + upper limit + handset pressing + sensitivity=2 on 9D 01
+        s1_err_body = bytes.fromhex("9d017020426404500200000000")
+        desk._on_notify(
+            None, bytearray(s1_err_body + bytes((sum(s1_err_body[2:]) & 0x7F,)))
+        )
+        self.assertEqual(sens.native_value, 2)
+        self.assertEqual(err.native_value, "overheat")
+        self.assertEqual(err.icon, "mdi:alert-circle")
+        self.assertTrue(b_map["handset_pressing"].is_on)
+        self.assertTrue(b_map["upper_limit_reached"].is_on)
+        self.assertFalse(b_map["lower_limit_reached"].is_on)
+
+        # Lower limit reached + error cleared + unset M2/M4 on 9D 02
+        s2_low_body = bytes.fromhex("9d02704005640298045002980000032b0000")
+        desk._on_notify(
+            None, bytearray(s2_low_body + bytes((sum(s2_low_body[2:]) & 0x7F,)))
+        )
+        self.assertEqual(sens.native_value, 5)
+        self.assertEqual(err.native_value, "ok")
+        self.assertEqual(err.icon, "mdi:check-circle")
+        self.assertFalse(b_map["handset_pressing"].is_on)
+        self.assertFalse(b_map["upper_limit_reached"].is_on)
+        self.assertTrue(b_map["lower_limit_reached"].is_on)
+        self.assertEqual(
+            [s_map[f"memory_{i}"].native_value for i in range(1, 5)],
+            [66.4, None, 81.1, None],
+        )
 
 
 if __name__ == "__main__":

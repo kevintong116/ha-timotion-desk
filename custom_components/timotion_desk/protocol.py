@@ -118,6 +118,33 @@ _P2_ERR_IMBALANCE = 0x04  # status 1 byte 8
 _P2_ERR_COLLISION = 0x08  # status 1 byte 8
 _P2_ERR_TOUCH = 0x10      # status 1 byte 8
 
+P2_ERROR_STATES = (
+    "ok",
+    "reset",
+    "overheat",
+    "imbalance",
+    "collision",
+    "anti_collision",
+    "unknown",
+)
+
+
+def p2_error_state(error: int) -> str:
+    """Map a protocol 2 status-1 error bitmask to a diagnostic state key."""
+    if error == 0:
+        return "ok"
+    if error & _P2_ERR_RESET:
+        return "reset"
+    if error & _P2_ERR_OVERHEAT:
+        return "overheat"
+    if error & _P2_ERR_IMBALANCE:
+        return "imbalance"
+    if error & _P2_ERR_COLLISION:
+        return "collision"
+    if error & _P2_ERR_TOUCH:
+        return "anti_collision"
+    return "unknown"
+
 
 class Protocol(IntEnum):
     """TWD1 wire protocol family."""
@@ -474,13 +501,18 @@ class ProtocolState:
             None,
             None,
         )
+        self.collision_sensitivity: int | None = None
+        self.p2_error: int | None = None
+        self.handset_pressing: bool | None = None
+        self.at_upper_limit: bool | None = None
+        self.at_lower_limit: bool | None = None
         self._last_p2_status1_raw: bytes | None = None
         self._last_p2_status2_raw: bytes | None = None
 
     def feed(self, data: bytes, now: float) -> bool:
         """Process one incoming notification frame.
 
-        Returns True when protocol, status, limits, or memory slots changed.
+        Returns True when protocol, status, limits, memory slots, or diagnostics changed.
         """
         data = bytes(data)
         if len(data) == 5 and data[0] == _RX_HEAD:
@@ -507,12 +539,19 @@ class ProtocolState:
             self.soft_min_cm,
             self.soft_max_cm,
             self.memories_cm,
+            self.collision_sensitivity,
+            self.p2_error,
+            self.handset_pressing,
+            self.at_upper_limit,
+            self.at_lower_limit,
         )
         self.protocol = Protocol.V2
 
         if isinstance(parsed, Protocol2Settings):
             self.factory_min_cm = parsed.min_height_cm
             self.factory_max_cm = parsed.max_height_cm
+            if self.collision_sensitivity is None:
+                self.collision_sensitivity = parsed.default_sensitivity
             if parsed.protocol_version != self.p2_version:
                 self.p2_version = parsed.protocol_version
                 if self._last_p2_status2_raw is not None:
@@ -538,6 +577,11 @@ class ProtocolState:
             self._last_p2_status1_raw = data
             self.p2_flags = parsed.flags
             self.p2_sensitivity = parsed.sensitivity
+            self.collision_sensitivity = parsed.sensitivity
+            self.p2_error = parsed.error
+            self.handset_pressing = parsed.handset_pressing
+            self.at_upper_limit = parsed.at_upper_limit
+            self.at_lower_limit = parsed.at_lower_limit
             self.status = parsed.status
             self.status_time = now
             if parsed.status.height_cm is not None:
@@ -547,6 +591,11 @@ class ProtocolState:
             self._last_p2_status2_raw = data
             self.p2_flags = parsed.flags
             self.p2_sensitivity = parsed.sensitivity
+            self.collision_sensitivity = parsed.sensitivity
+            self.p2_error = 0
+            self.handset_pressing = parsed.handset_pressing
+            self.at_upper_limit = parsed.at_upper_limit
+            self.at_lower_limit = parsed.at_lower_limit
             self.soft_min_cm = parsed.min_limit_cm
             self.soft_max_cm = parsed.max_limit_cm
             self.memories_cm = parsed.memories_cm
@@ -568,6 +617,11 @@ class ProtocolState:
             self.soft_min_cm,
             self.soft_max_cm,
             self.memories_cm,
+            self.collision_sensitivity,
+            self.p2_error,
+            self.handset_pressing,
+            self.at_upper_limit,
+            self.at_lower_limit,
         )
         return new_sig != prev_sig
 
@@ -602,6 +656,13 @@ class ProtocolState:
     def active_max_height_cm(self) -> float | None:
         """Configured upper limit when set, otherwise factory maximum."""
         return self.soft_max_cm if self.soft_max_cm is not None else self.factory_max_cm
+
+    @property
+    def error_state(self) -> str | None:
+        """Decoded protocol 2 error state, or None before status arrives."""
+        if self.p2_error is None:
+            return None
+        return p2_error_state(self.p2_error)
 
     @property
     def auto_move_enabled(self) -> bool:

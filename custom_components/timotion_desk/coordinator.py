@@ -125,6 +125,26 @@ class TimotionDesk:
         return self._proto.memories_cm
 
     @property
+    def collision_sensitivity(self) -> int | None:
+        return self._proto.collision_sensitivity
+
+    @property
+    def error_state(self) -> str | None:
+        return self._proto.error_state
+
+    @property
+    def handset_pressing(self) -> bool | None:
+        return self._proto.handset_pressing
+
+    @property
+    def at_upper_limit(self) -> bool | None:
+        return self._proto.at_upper_limit
+
+    @property
+    def at_lower_limit(self) -> bool | None:
+        return self._proto.at_lower_limit
+
+    @property
     def travel_bounds_cm(self) -> tuple[float, float]:
         """Effective (min, max) travel bounds used to map cover position 0..100%."""
         lo = (

@@ -414,6 +414,72 @@ class ProtocolStateTests(unittest.TestCase):
         self.assertEqual(state.up_frame().hex(), "d9ff010059")
         self.assertEqual(state.down_frame().hex(), "d9ff02005a")
 
+    def test_p2_error_state_mapping_and_precedence(self):
+        self.assertEqual(p.p2_error_state(0x00), "ok")
+        self.assertEqual(p.p2_error_state(0x01), "reset")
+        self.assertEqual(p.p2_error_state(0x02), "overheat")
+        self.assertEqual(p.p2_error_state(0x04), "imbalance")
+        self.assertEqual(p.p2_error_state(0x08), "collision")
+        self.assertEqual(p.p2_error_state(0x10), "anti_collision")
+        self.assertEqual(p.p2_error_state(0x20), "unknown")
+        self.assertEqual(p.p2_error_state(0x01 | 0x08), "reset")
+        self.assertEqual(p.p2_error_state(0x02 | 0x10), "overheat")
+        self.assertEqual(p.p2_error_state(0x04 | 0x10), "imbalance")
+
+    def test_protocol2_diagnostic_field_tracking_and_feed_changes(self):
+        state = p.ProtocolState()
+        self.assertIsNone(state.collision_sensitivity)
+        self.assertIsNone(state.p2_error)
+        self.assertIsNone(state.error_state)
+        self.assertIsNone(state.handset_pressing)
+        self.assertIsNone(state.at_upper_limit)
+        self.assertIsNone(state.at_lower_limit)
+
+        # 9D 00 settings populates default sensitivity
+        self.assertTrue(state.feed(bytes.fromhex("9d00351200040294051e04"), 1.0))
+        self.assertEqual(state.collision_sensitivity, 5)
+        self.assertIsNone(state.error_state)
+
+        # 9D 01 with handset pressing, upper limit, overheat error (0x02), sensitivity=3
+        s1_body = bytes.fromhex("9d017020436402c50200000000")
+        s1_frame = s1_body + bytes((p.p2_checksum(s1_body),))
+        self.assertTrue(state.feed(s1_frame, 1.1))
+        self.assertEqual(state.collision_sensitivity, 3)
+        self.assertEqual(state.p2_error, 0x02)
+        self.assertEqual(state.error_state, "overheat")
+        self.assertTrue(state.handset_pressing)
+        self.assertTrue(state.at_upper_limit)
+        self.assertFalse(state.at_lower_limit)
+
+        # 9D 00 arriving later does not overwrite live sensitivity from Status 1
+        self.assertFalse(state.feed(bytes.fromhex("9d00351200040294051e04"), 1.2))
+        self.assertEqual(state.collision_sensitivity, 3)
+
+        # Idle 9D 02 clears error back to "ok", updates handset/limits/sensitivity
+        self.assertTrue(
+            state.feed(bytes.fromhex("9d027040056402980450029802c4032b04516a"), 1.3)
+        )
+        self.assertEqual(state.collision_sensitivity, 5)
+        self.assertEqual(state.p2_error, 0)
+        self.assertEqual(state.error_state, "ok")
+        self.assertFalse(state.handset_pressing)
+        self.assertFalse(state.at_upper_limit)
+        self.assertTrue(state.at_lower_limit)
+
+        # Repeating identical 9D 02 returns False; changing just lower-limit flag returns True
+        self.assertFalse(
+            state.feed(bytes.fromhex("9d027040056402980450029802c4032b04516a"), 1.4)
+        )
+        self.assertTrue(
+            state.feed(bytes.fromhex("9d027000056402980450029802c4032b04512a"), 1.5)
+        )
+        self.assertFalse(state.at_lower_limit)
+
+        # Flipping only handset_pressing on 9D 02 returns True
+        s2_handset = bytes.fromhex("9d027000456402980450029802c4032b0451")
+        self.assertTrue(state.feed(s2_handset + bytes((p.p2_checksum(s2_handset),)), 1.6))
+        self.assertTrue(state.handset_pressing)
+
 
 if __name__ == "__main__":
     unittest.main()

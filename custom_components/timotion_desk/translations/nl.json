@@ -81,6 +81,33 @@
       "max_height": {
         "name": "Maximumhoogte"
       },
+      "collision_sensitivity": {
+        "name": "Botsingsgevoeligheid"
+      },
+      "error": {
+        "name": "Fout",
+        "state": {
+          "ok": "OK",
+          "reset": "Reset vereist",
+          "overheat": "Oververhitting",
+          "imbalance": "Onbalans",
+          "collision": "Botsing",
+          "anti_collision": "Anti-botsing",
+          "unknown": "Onbekende fout"
+        }
+      },
+      "memory_1": {
+        "name": "Geheugen 1"
+      },
+      "memory_2": {
+        "name": "Geheugen 2"
+      },
+      "memory_3": {
+        "name": "Geheugen 3"
+      },
+      "memory_4": {
+        "name": "Geheugen 4"
+      },
       "state": {
         "name": "Status",
         "state": {
@@ -100,6 +127,15 @@
       },
       "connected": {
         "name": "Verbonden"
+      },
+      "handset_pressing": {
+        "name": "Handset ingedrukt"
+      },
+      "lower_limit_reached": {
+        "name": "Onderste limiet bereikt"
+      },
+      "upper_limit_reached": {
+        "name": "Bovenste limiet bereikt"
       }
     },
     "number": {

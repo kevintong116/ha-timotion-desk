@@ -81,6 +81,33 @@
       "max_height": {
         "name": "Maximum height"
       },
+      "collision_sensitivity": {
+        "name": "Collision sensitivity"
+      },
+      "error": {
+        "name": "Error",
+        "state": {
+          "ok": "OK",
+          "reset": "Reset required",
+          "overheat": "Overheat",
+          "imbalance": "Imbalance",
+          "collision": "Collision",
+          "anti_collision": "Anti-collision",
+          "unknown": "Unknown error"
+        }
+      },
+      "memory_1": {
+        "name": "Memory 1"
+      },
+      "memory_2": {
+        "name": "Memory 2"
+      },
+      "memory_3": {
+        "name": "Memory 3"
+      },
+      "memory_4": {
+        "name": "Memory 4"
+      },
       "state": {
         "name": "State",
         "state": {
@@ -100,6 +127,15 @@
       },
       "connected": {
         "name": "Connected"
+      },
+      "handset_pressing": {
+        "name": "Handset pressing"
+      },
+      "lower_limit_reached": {
+        "name": "Lower limit reached"
+      },
+      "upper_limit_reached": {
+        "name": "Upper limit reached"
       }
     },
     "number": {
