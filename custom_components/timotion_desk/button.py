@@ -1,4 +1,4 @@
-"""Buttons: stop, and the diagnostic height reset."""
+"""Button: diagnostic height reset."""
 
 from __future__ import annotations
 
@@ -17,18 +17,7 @@ async def async_setup_entry(
     entry: TimotionDeskConfigEntry,
     async_add_entities: AddConfigEntryEntitiesCallback,
 ) -> None:
-    desk = entry.runtime_data
-    async_add_entities([StopButton(desk), ResetButton(desk)])
-
-
-class StopButton(TimotionDeskEntity, ButtonEntity):
-    """Stop whatever the desk is doing."""
-
-    def __init__(self, desk: TimotionDesk) -> None:
-        super().__init__(desk, "stop")
-
-    async def async_press(self) -> None:
-        await self.desk.async_stop()
+    async_add_entities([ResetButton(entry.runtime_data)])
 
 
 class ResetButton(TimotionDeskEntity, ButtonEntity):
