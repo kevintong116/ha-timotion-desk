@@ -20,6 +20,7 @@ Not supported: other desk brands' Bluetooth modules (Linak, IKEA Idåsen, Jiecan
 
 ## Features
 
+- **Cover**: raise, lower, stop, and 0–100% height positioning across the desk's travel limits (`mdi:desk`), ready for Home Assistant dashboards and custom desk cards.
 - **Sensors**: *Height* (cm; 1 cm on protocol 1, 0.1 cm on protocol 2), *State* (idle, moving up, moving down, reset mode), and on protocol 2 diagnostic *Minimum height* / *Maximum height* limits.
 - **Binary sensors**: *Moving*, *Collision* (the anti-collision sensor tripped), *Connected* (diagnostic).
 - **Select** *Preset*: pick a named height (or *Memory 1*–*Memory 4* read from a protocol 2 desk) and the desk drives there. It shows the current preset when the desk is within 1 cm of one.
@@ -58,7 +59,7 @@ By default Home Assistant keeps the connection open so height and handset moves 
 
 ## Safety
 
-- Movement uses the desk's own move-to-height command, resent every 0.1 s like a held handset button, and always ends with stop frames (including auto-movement cancellation on protocol 2.1).
+- Movement uses the desk's own up/down or move-to-height commands, resent every 0.1 s like a held handset button, and always ends with stop frames (including auto-movement cancellation on protocol 2.1).
 - A move is aborted if the collision sensor trips, the desk moves the wrong way, the desk reports nothing for 3 s, or after 60 s.
 - Heights are bounded to 65–130 cm on protocol 1 or the control box's reported travel limits on protocol 2, and the control box enforces its own limits.
 - The *Reset height* button re-measures the desk's lowest point exactly like holding both handset arrows. Leave it disabled unless you need it.

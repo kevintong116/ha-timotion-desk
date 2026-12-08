@@ -155,5 +155,79 @@ class Protocol2MoveTests(unittest.TestCase):
         self.assertIn("collision", decision.reason)
 
 
+class DirectionalMoveTests(unittest.TestCase):
+    @staticmethod
+    def _sup(kind, height=80.0, limit_cm=None, reset=False):
+        return m.MoveSupervisor(
+            kind,
+            target_cm=None,
+            start=st(height, reset=reset),
+            now=0.0,
+            limit_cm=limit_cm,
+        )
+
+    def test_up_move_completes_when_idle_at_limit(self):
+        script = [st(80 + i, D.UP) for i in range(1, 30)] + [st(110)] * 20
+        decision, _ = run(self._sup(m.MoveKind.UP, 80, limit_cm=110), script)
+        self.assertEqual(decision.outcome, m.Outcome.DONE)
+
+    def test_down_move_completes_when_idle_at_limit(self):
+        script = [st(80 - i, D.DOWN) for i in range(1, 15)] + [st(66)] * 20
+        decision, _ = run(self._sup(m.MoveKind.DOWN, 80, limit_cm=66), script)
+        self.assertEqual(decision.outcome, m.Outcome.DONE)
+
+    def test_already_at_limit_finishes_cleanly(self):
+        up_decision, _ = run(self._sup(m.MoveKind.UP, 110.4, limit_cm=110.4), [st(110.4)] * 20)
+        self.assertEqual(up_decision.outcome, m.Outcome.DONE)
+
+        down_decision, _ = run(self._sup(m.MoveKind.DOWN, 66.4, limit_cm=66.4), [st(66.4)] * 20)
+        self.assertEqual(down_decision.outcome, m.Outcome.DONE)
+
+    def test_not_at_limit_and_never_starts_aborts(self):
+        decision, now = run(self._sup(m.MoveKind.UP, 80, limit_cm=110), [st(80)] * 100)
+        self.assertEqual(decision.outcome, m.Outcome.ABORT)
+        self.assertIn("did not start", decision.reason)
+        self.assertGreater(now, m.START_GRACE_SECONDS)
+
+    def test_directional_aborts_on_wrong_direction_collision_reset_stale_and_timeout(self):
+        wrong_up, _ = run(self._sup(m.MoveKind.UP, 80), [st(79, D.DOWN)])
+        self.assertEqual(wrong_up.outcome, m.Outcome.ABORT)
+        self.assertIn("wrong way", wrong_up.reason)
+
+        wrong_down, _ = run(self._sup(m.MoveKind.DOWN, 80), [st(81, D.UP)])
+        self.assertEqual(wrong_down.outcome, m.Outcome.ABORT)
+        self.assertIn("wrong way", wrong_down.reason)
+
+        collision, _ = run(self._sup(m.MoveKind.UP, 80), [st(81, D.UP, collision=True)])
+        self.assertEqual(collision.outcome, m.Outcome.ABORT)
+        self.assertIn("collision", collision.reason)
+
+        reset_mode, _ = run(self._sup(m.MoveKind.DOWN, 80), [st(None, D.IDLE, reset=True)])
+        self.assertEqual(reset_mode.outcome, m.Outcome.ABORT)
+        self.assertIn("reset mode", reset_mode.reason)
+
+        sup = self._sup(m.MoveKind.UP, 80)
+        self.assertEqual(
+            sup.update(st(81, D.UP), m.NO_STATUS_SECONDS + 0.1, 1.0).outcome,
+            m.Outcome.ABORT,
+        )
+        self.assertEqual(sup.update(None, 0.0, 1.0).outcome, m.Outcome.ABORT)
+        self.assertEqual(
+            sup.update(st(85, D.UP), 0.0, m.MAX_SECONDS_TARGET + 1).outcome,
+            m.Outcome.ABORT,
+        )
+
+    def test_up_works_with_unknown_start_height(self):
+        sup = m.MoveSupervisor(
+            m.MoveKind.UP,
+            target_cm=None,
+            start=p.DeskStatus(None, D.IDLE, False, False),
+            now=0.0,
+        )
+        script = [st(None, D.UP), st(None, D.UP)] + [st(None)] * 15
+        decision, _ = run(sup, script)
+        self.assertEqual(decision.outcome, m.Outcome.DONE)
+
+
 if __name__ == "__main__":
     unittest.main()

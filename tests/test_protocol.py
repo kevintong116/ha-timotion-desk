@@ -402,8 +402,17 @@ class ProtocolStateTests(unittest.TestCase):
 
         self.assertEqual(state.stop_frame().hex(), "dd00700000000575")
         self.assertEqual(state.stop_frame(cancel_auto=True).hex(), "dd00f00000000575")
+        self.assertEqual(state.up_frame().hex(), "dd00710000000576")
+        self.assertEqual(state.down_frame().hex(), "dd00720000000577")
         self.assertEqual(state.reset_frame().hex(), "dd00730000000578")
         self.assertEqual(state.move_to_frame(77.4).hex(), "dd0070010306057f")
+
+    def test_protocol1_up_and_down_frames(self):
+        state = p.ProtocolState()
+        state.feed(bytes.fromhex("9940016f49"), 1.0)
+
+        self.assertEqual(state.up_frame().hex(), "d9ff010059")
+        self.assertEqual(state.down_frame().hex(), "d9ff02005a")
 
 
 if __name__ == "__main__":

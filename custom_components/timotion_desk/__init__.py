@@ -11,6 +11,7 @@ from .coordinator import TimotionDesk
 PLATFORMS = [
     Platform.BINARY_SENSOR,
     Platform.BUTTON,
+    Platform.COVER,
     Platform.NUMBER,
     Platform.SELECT,
     Platform.SENSOR,
