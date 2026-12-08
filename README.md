@@ -7,32 +7,35 @@ Control and follow a **sit-stand desk with a TiMotion TWD1 Bluetooth module** fr
 
 > **Unofficial.** Not affiliated with or endorsed by TiMOTION, any desk brand, Home Assistant, Nabu Casa or the Open Home Foundation. See [NOTICE](NOTICE).
 
-> **Status: early.** Built from a protocol reverse-engineered on one desk (TiMotion TC15S control box, TDH18P handset). The protocol layer and the movement safety logic have unit tests built from real captured frames and the commands were exercised on that desk; the Home Assistant layer is new. See [docs/PROTOCOL.md](docs/PROTOCOL.md) for exactly what is known and how.
+> **Status: early.** Built from protocols reverse-engineered and verified on real desks (Protocol 1: TiMotion TC15S-Z73, TDH18P handset; Protocol 2: TiMotion TC15S, TDH6PR handset). The protocol layer and the movement safety logic have unit tests built from real captured frames. See [docs/PROTOCOL.md](docs/PROTOCOL.md) for exactly what is known and how.
 
 ## Supported desks
 
-**Only desks whose TWD1 module speaks the original "protocol 1" are supported.** That is what a TWD1 on a TC15S-class control box does: 5 byte frames, height and direction only (see [docs/PROTOCOL.md](docs/PROTOCOL.md)). Newer modules that speak "protocol 2" (11/14/19 byte frames starting `9D`) also advertise as `stand UP- NNNN` and will be *discovered*, but cannot be controlled yet. If that is your desk, the log says so (`speaks the newer TWD1 'protocol 2'`) and moves fail with the same message. Reading its limits and memory slots would be possible with a capture from such a desk, see the PROTOCOL notes, and pull requests are welcome.
+**Desks with a TiMotion TWD1 Bluetooth module speaking either "protocol 1" or "protocol 2" are supported** (detected automatically on connect):
+
+- **Protocol 1** (5-byte `99` / `D9` frames): 1 cm height resolution, height/direction/collision/reset status, and move-to-height within 65–130 cm.
+- **Protocol 2** (sub-versions 2.0 and 2.1; 11/14/19-byte `9D` and 8-byte `DD` frames): 0.1 cm (1 mm) height resolution, hardware min/max bounds, diagnostic soft-limit sensors, and reading the handset's saved memory slots (M1–M4).
 
 Not supported: other desk brands' Bluetooth modules (Linak, IKEA Idåsen, Jiecang, Desky, …). Home Assistant has or can load separate integrations for those.
 
 ## Features
 
-- **Sensors**: *Height* (cm) and *State* (idle, moving up, moving down, reset mode).
+- **Sensors**: *Height* (cm; 1 cm on protocol 1, 0.1 cm on protocol 2), *State* (idle, moving up, moving down, reset mode), and on protocol 2 diagnostic *Minimum height* / *Maximum height* limits.
 - **Binary sensors**: *Moving*, *Collision* (the anti-collision sensor tripped), *Connected* (diagnostic).
-- **Select** *Preset*: pick a named height and the desk drives there. It shows the current preset when the desk is within 1 cm of one.
-- **Number** *Target height*: type any height from 65 to 130 cm. While moving it shows the target.
+- **Select** *Preset*: pick a named height (or *Memory 1*–*Memory 4* read from a protocol 2 desk) and the desk drives there. It shows the current preset when the desk is within 1 cm of one.
+- **Number** *Target height*: type any height within the desk's bounds (65–130 cm on protocol 1, or the desk's reported range in 0.1 cm steps on protocol 2). While moving it shows the target.
 - **Buttons**: *Stop*, and a diagnostic *Reset height* (disabled by default).
 - Live updates also when the desk is moved with the **handset**.
 
 ## Presets
 
-Presets are not limited to the handset's memory buttons and are kept in Home Assistant, not on the desk:
+Presets are not limited to the handset's memory buttons and are kept in Home Assistant:
 
 1. *Settings → Devices & services → TiMotion Desk → Configure*.
 2. **Add a preset**: a name and a height. Add as many as you need.
 3. Edit or remove them from the same menu.
 
-They show up in the *Preset* dropdown immediately. The handset's own memory slots (M1…M3) live in the control box and **cannot be read over Bluetooth**; if you want the same heights, add them as presets by hand.
+They show up in the *Preset* dropdown immediately. On **protocol 1** desks, the handset's own memory slots live in the control box and **cannot be read over Bluetooth**; if you want the same heights, add them as presets by hand. On **protocol 2** desks, saved handset slots (*Memory 1*–*Memory 4*) are read automatically and appear in the *Preset* dropdown alongside your custom presets.
 
 ## Requirements
 
@@ -40,7 +43,7 @@ They show up in the *Preset* dropdown immediately. The handset's own memory slot
 |---|---|
 | Home Assistant | 2026.10 or newer |
 | Bluetooth | A Bluetooth adapter or ESPHome Bluetooth proxy in range of the desk (a connectable one) |
-| Desk | A TiMotion **TWD1** module speaking *protocol 1* (advertises `stand UP- NNNN`), see [Supported desks](#supported-desks) |
+| Desk | A TiMotion **TWD1** module speaking *protocol 1* or *protocol 2* (advertises `stand UP- NNNN`), see [Supported desks](#supported-desks) |
 
 ## Installation
 
@@ -55,9 +58,9 @@ By default Home Assistant keeps the connection open so height and handset moves 
 
 ## Safety
 
-- Movement uses the desk's own move-to-height command, resent every 0.1 s like a held handset button, and always ends with stop frames.
+- Movement uses the desk's own move-to-height command, resent every 0.1 s like a held handset button, and always ends with stop frames (including auto-movement cancellation on protocol 2.1).
 - A move is aborted if the collision sensor trips, the desk moves the wrong way, the desk reports nothing for 3 s, or after 60 s.
-- Heights are limited to 65–130 cm and the control box enforces its own limits.
+- Heights are bounded to 65–130 cm on protocol 1 or the control box's reported travel limits on protocol 2, and the control box enforces its own limits.
 - The *Reset height* button re-measures the desk's lowest point exactly like holding both handset arrows. Leave it disabled unless you need it.
 - Keep the desk clear when you move it from automations. The collision sensor is the only obstacle protection.
 
