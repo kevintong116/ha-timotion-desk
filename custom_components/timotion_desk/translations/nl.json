@@ -149,9 +149,6 @@
       }
     },
     "button": {
-      "stop": {
-        "name": "Stop"
-      },
       "reset": {
         "name": "Hoogte resetten"
       }
