@@ -992,5 +992,131 @@ class DiagnosticEntitiesTests(unittest.IsolatedAsyncioTestCase):
         )
 
 
+class HandsetOverrideTests(unittest.IsolatedAsyncioTestCase):
+    async def asyncSetUp(self) -> None:
+        self.env = _load_coordinator_with_stubs()
+        self.env.coord.SEND_INTERVAL = 0.02
+        self.hass = FakeHass(asyncio.get_running_loop())
+        self.ble_device = object()
+        self.env.ha_bt.async_register_callback = lambda *_a: (lambda: None)
+        self.env.ha_bt.async_ble_device_from_address = (
+            lambda _h, _a, connectable=True: self.ble_device
+        )
+
+    def _make_desk(self, *, keep_connected: bool = True):
+        entry = FakeEntry(options={self.env.const.CONF_KEEP_CONNECTED: keep_connected})
+        desk = self.env.coord.TimotionDesk(self.hass, entry)
+        entry.runtime_data = desk
+        return entry, desk
+
+    async def test_manual_handset_control_when_idle_never_sends_stop(self) -> None:
+        clients: list[FakeBleakClient] = []
+
+        async def establish(_cls, _dev, _name, on_disc, **_kw):
+            c = FakeBleakClient(on_disc, notify_reply=_P2_STATUS1_FRAME)
+            clients.append(c)
+            return c
+
+        self.env.bleak_retry._impl = establish
+        _, desk = self._make_desk(keep_connected=True)
+        await desk._async_connect()
+        client = clients[0]
+        client.writes.clear()
+
+        # User holds UP then DOWN directly on the physical handset while HA is idle.
+        for b4, h in ((0x55, 72.0), (0x55, 74.5), (0x65, 73.0), (0x65, 71.0)):
+            desk._on_notify(None, bytearray(_p2_s1(h, b4=b4)))
+            await asyncio.sleep(0.005)
+
+        self.assertEqual(client.writes, [])
+        self.assertTrue(desk.handset_pressing)
+        self.assertFalse(desk._ha_driving)
+        await desk.async_shutdown()
+
+    async def test_handset_tap_during_ha_move_stops_immediately_and_frees_subsequent_manual_use(
+        self,
+    ) -> None:
+        clients: list[FakeBleakClient] = []
+        up_writes = 0
+        height = 80.0
+
+        def on_write(frame: bytes, _client: FakeBleakClient):
+            nonlocal up_writes, height
+            if frame == bytes.fromhex("dd01000000000000"):
+                return [_P2_SETTINGS_FRAME, _P2_STATUS2_FRAME, _p2_s1(height, 0x05)]
+            if frame == bytes.fromhex("dd00710000000576"):
+                up_writes += 1
+                height = round(height + 0.3, 1)
+                return [_p2_s1(height, 0x15)]
+            if frame in (
+                bytes.fromhex("dd00f00000000575"),
+                bytes.fromhex("dd00700000000575"),
+            ):
+                return [_p2_s1(height, 0x05)]
+            return []
+
+        async def establish(_cls, _dev, _name, on_disc, **_kw):
+            c = FakeBleakClient(on_disc, on_write=on_write)
+            clients.append(c)
+            return c
+
+        self.env.bleak_retry._impl = establish
+        _, desk = self._make_desk(keep_connected=True)
+        cover = self.env.cover.DeskCover(desk)
+
+        move_task = asyncio.create_task(cover.async_open_cover())
+        while up_writes < 2:
+            await asyncio.sleep(0.002)
+
+        # Inject a brief handset tap followed immediately by release before the next loop tick.
+        desk._on_notify(None, bytearray(_p2_s1(height, b4=0x55)))
+        desk._on_notify(None, bytearray(_p2_s1(height, b4=0x15)))
+
+        with self.assertRaises(self.env.coord.HomeAssistantError) as ctx:
+            await move_task
+        self.assertIn("handset button pressed", str(ctx.exception))
+        self.assertFalse(desk._ha_driving)
+        self.assertFalse(desk._handset_interrupted)
+        self.assertFalse(desk._move_lock.locked())
+
+        client = clients[0]
+        self.assertEqual(
+            client.writes[-3:], [bytes.fromhex("dd00700000000575")] * 3
+        )
+
+        # Continuing to operate the handset manually afterwards must never emit stop frames.
+        writes_before = len(client.writes)
+        desk._on_notify(None, bytearray(_p2_s1(height - 0.5, b4=0x65)))
+        await asyncio.sleep(0.01)
+        self.assertEqual(len(client.writes), writes_before)
+        await desk.async_shutdown()
+
+    async def test_ha_move_while_handset_held_aborts_without_sending_stop_or_move(self) -> None:
+        clients: list[FakeBleakClient] = []
+
+        async def establish(_cls, _dev, _name, on_disc, **_kw):
+            c = FakeBleakClient(on_disc, notify_reply=_p2_s1(80.0, b4=0x55))
+            clients.append(c)
+            return c
+
+        self.env.bleak_retry._impl = establish
+        _, desk = self._make_desk(keep_connected=True)
+        await desk._async_connect()
+        desk._on_notify(None, bytearray(_P2_SETTINGS_FRAME))
+        desk._on_notify(None, bytearray(_p2_s1(80.0, b4=0x55)))  # handset currently pressed
+        client = clients[0]
+        client.writes.clear()
+
+        for call in (desk.async_move_up, lambda: desk.async_move_to(90.0)):
+            with self.assertRaises(self.env.coord.HomeAssistantError) as ctx:
+                await call()
+            self.assertIn("handset button pressed", str(ctx.exception))
+
+        self.assertEqual(client.writes, [])
+        self.assertFalse(desk._ha_driving)
+        self.assertFalse(desk._move_lock.locked())
+        await desk.async_shutdown()
+
+
 if __name__ == "__main__":
     unittest.main()

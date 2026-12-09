@@ -60,7 +60,7 @@ By default Home Assistant keeps the connection open so height and handset moves 
 ## Safety
 
 - Movement uses the desk's own up/down or move-to-height commands, resent every 0.1 s like a held handset button, and always ends with stop frames (including auto-movement cancellation on protocol 2.1).
-- A move is aborted if the collision sensor trips, the desk moves the wrong way, the desk reports nothing for 3 s, or after 60 s.
+- A move is aborted if the collision sensor trips, a handset button is pressed (protocol 2), the desk moves the wrong way, the desk reports nothing for 3 s, or after 60 s.
 - Heights are bounded to 65–130 cm on protocol 1 or the control box's reported travel limits on protocol 2, and the control box enforces its own limits.
 - The *Reset height* button re-measures the desk's lowest point exactly like holding both handset arrows. Leave it disabled unless you need it.
 - Keep the desk clear when you move it from automations. The collision sensor is the only obstacle protection.

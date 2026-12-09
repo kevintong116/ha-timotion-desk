@@ -89,8 +89,17 @@ class MoveSupervisor:
         elif kind is MoveKind.DOWN:
             self._expected = Direction.DOWN
 
-    def update(self, status: DeskStatus | None, status_age: float, now: float) -> Decision:
+    def update(
+        self,
+        status: DeskStatus | None,
+        status_age: float,
+        now: float,
+        *,
+        handset_pressing: bool = False,
+    ) -> Decision:
         """Judge the latest status. ``status_age`` is seconds since it arrived."""
+        if handset_pressing:
+            return _abort("handset button pressed")
         limit = MAX_SECONDS_RESET if self._kind is MoveKind.RESET else MAX_SECONDS_TARGET
         if now - self._started > limit:
             return _abort("timed out")

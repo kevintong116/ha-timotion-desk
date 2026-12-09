@@ -228,6 +228,18 @@ class DirectionalMoveTests(unittest.TestCase):
         decision, _ = run(sup, script)
         self.assertEqual(decision.outcome, m.Outcome.DONE)
 
+    def test_handset_pressing_aborts_every_move_kind(self):
+        for kind, target in (
+            (m.MoveKind.TARGET, 100.0),
+            (m.MoveKind.UP, None),
+            (m.MoveKind.DOWN, None),
+            (m.MoveKind.RESET, None),
+        ):
+            sup = m.MoveSupervisor(kind, target_cm=target, start=st(80.0), now=0.0)
+            decision = sup.update(st(81.0, D.UP), 0.0, 0.1, handset_pressing=True)
+            self.assertEqual(decision.outcome, m.Outcome.ABORT, kind)
+            self.assertIn("handset button pressed", decision.reason, kind)
+
 
 if __name__ == "__main__":
     unittest.main()
