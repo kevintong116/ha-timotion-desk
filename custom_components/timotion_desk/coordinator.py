@@ -84,6 +84,8 @@ class TimotionDesk:
         self._connect_lock = asyncio.Lock()
         self._move_lock = asyncio.Lock()
         self._active_move_kind: MoveKind | None = None
+        self._ha_driving = False
+        self._handset_interrupted = False
         self._stop_requested = asyncio.Event()
         self._last_attempt: float | None = None
         self._has_connected = False
@@ -415,6 +417,9 @@ class TimotionDesk:
     def _on_notify(self, _char: object, data: bytearray) -> None:
         prev_protocol = self._proto.protocol
         changed = self._proto.feed(bytes(data), monotonic())
+        if self._ha_driving and self._proto.handset_pressing:
+            self._handset_interrupted = True
+            self._stop_requested.set()
         new_protocol = self._proto.protocol
         if new_protocol is not None and new_protocol != prev_protocol:
             _LOGGER.info("%s detected TWD1 protocol %d", self.name, int(new_protocol))
@@ -524,6 +529,9 @@ class TimotionDesk:
                 if start is None:
                     self._touch()
                     return
+                if self._proto.handset_pressing:
+                    self._touch()
+                    raise HomeAssistantError("Move stopped: handset button pressed")
                 limit_cm: float | None = None
                 if kind is MoveKind.TARGET:
                     if position is not None:
@@ -548,13 +556,28 @@ class TimotionDesk:
                 self.target_cm = target
                 self._dispatch()
                 abort: str | None = None
+                self._handset_interrupted = False
+                self._ha_driving = True
                 try:
                     while not self._stop_requested.is_set():
                         await self._async_write(frame)
-                        await asyncio.sleep(SEND_INTERVAL)
+                        try:
+                            await asyncio.wait_for(
+                                self._stop_requested.wait(), timeout=SEND_INTERVAL
+                            )
+                        except TimeoutError:
+                            pass
+                        handset_pressed = bool(
+                            self._proto.handset_pressing or self._handset_interrupted
+                        )
+                        if self._stop_requested.is_set() and not handset_pressed:
+                            break
                         now = monotonic()
                         decision = supervisor.update(
-                            self._proto.status, now - self._proto.status_time, now
+                            self._proto.status,
+                            now - self._proto.status_time,
+                            now,
+                            handset_pressing=handset_pressed,
                         )
                         if decision.outcome is Outcome.DONE:
                             break
@@ -562,6 +585,8 @@ class TimotionDesk:
                             abort = decision.reason
                             break
                 finally:
+                    self._ha_driving = False
+                    self._handset_interrupted = False
                     await self._async_send_stop()
                     self.target_cm = None
                     self._dispatch()
