@@ -991,6 +991,67 @@ class DiagnosticEntitiesTests(unittest.IsolatedAsyncioTestCase):
             [66.4, None, 81.1, None],
         )
 
+    async def test_overshoot_expansion_and_limit_sync_updates_entities(self) -> None:
+        entry, desk = self._make_desk(protocol=int(self.env.protocol.Protocol.V2))
+        sensors = []
+        await self.env.sensor.async_setup_entry(self.hass, entry, sensors.extend)
+        s_map = self._by_key(sensors)
+        cover = self.env.cover.DeskCover(desk)
+
+        dispatches = 0
+
+        def on_dispatch() -> None:
+            nonlocal dispatches
+            dispatches += 1
+
+        desk.async_add_listener(on_dispatch)
+
+        desk._on_notify(None, bytearray(_P2_SETTINGS_FRAME))  # factory 66.0..131.0
+        desk._on_notify(None, bytearray(_P2_STATUS2_FRAME))  # soft 66.4..110.4
+        dispatches = 0
+
+        # Desk overshoots 110.4 -> 110.6: Height stays raw 110.6, MaxHeightSensor expands to 110.6
+        desk._on_notify(None, bytearray(_p2_s1(110.6)))
+        self.assertEqual(dispatches, 1)
+        self.assertEqual(s_map["height"].native_value, 110.6)
+        self.assertEqual(s_map["max_height"].native_value, 110.6)
+        self.assertEqual(desk.travel_bounds_cm, (66.4, 110.6))
+        self.assertEqual(cover.current_cover_position, 100)
+
+        # Re-sending identical 9D 02 keeps expanded bound without extra dispatch
+        dispatches = 0
+        desk._on_notify(None, bytearray(_P2_STATUS2_FRAME))
+        self.assertEqual(dispatches, 0)
+        self.assertEqual(s_map["max_height"].native_value, 110.6)
+
+        # Raising upper soft limit to 120.0 (1200 mm = 0x04B0) syncs MaxHeightSensor and Cover %
+        s2_120_body = bytes.fromhex("9d0270000564029804b0029802c4032b0451")
+        s2_120 = s2_120_body + bytes((sum(s2_120_body[2:]) & 0x7F,))
+        desk._on_notify(None, bytearray(s2_120))
+        self.assertEqual(dispatches, 1)
+        self.assertEqual(s_map["max_height"].native_value, 120.0)
+        self.assertEqual(desk.travel_bounds_cm, (66.4, 120.0))
+        self.assertEqual(cover.current_cover_position, 82)
+
+        # Lowering height to 80.0 and soft limit to 105.0 (1050 mm = 0x041A) syncs immediately
+        desk._on_notify(None, bytearray(_p2_s1(80.0)))
+        dispatches = 0
+        s2_105_body = bytes.fromhex("9d02700005640298041a029802c4032b0451")
+        s2_105 = s2_105_body + bytes((sum(s2_105_body[2:]) & 0x7F,))
+        desk._on_notify(None, bytearray(s2_105))
+        self.assertEqual(dispatches, 1)
+        self.assertEqual(s_map["max_height"].native_value, 105.0)
+        self.assertEqual(desk.travel_bounds_cm, (66.4, 105.0))
+
+        # Clearing upper-limit flag (0x60) reverts MaxHeightSensor to factory max 131.0
+        dispatches = 0
+        s2_no_hi_body = bytes.fromhex("9d02600005640298041a029802c4032b0451")
+        s2_no_hi = s2_no_hi_body + bytes((sum(s2_no_hi_body[2:]) & 0x7F,))
+        desk._on_notify(None, bytearray(s2_no_hi))
+        self.assertEqual(dispatches, 1)
+        self.assertEqual(s_map["max_height"].native_value, 131.0)
+        self.assertEqual(desk.travel_bounds_cm, (66.4, 131.0))
+
 
 class HandsetOverrideTests(unittest.IsolatedAsyncioTestCase):
     async def asyncSetUp(self) -> None:

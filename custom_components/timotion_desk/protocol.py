@@ -39,6 +39,8 @@ HEIGHT_MAX_CM = 130
 # Fallback bounds for protocol 2 desks before 9D 00 settings are received.
 P2_HEIGHT_MIN_CM = 55.0
 P2_HEIGHT_MAX_CM = 140.0
+# Max motor coast / encoder overshoot (cm) allowed to expand an active limit.
+P2_LIMIT_OVERSHOOT_MAX_CM = 1.0
 _P2_VALID_MIN_MM = 400
 _P2_VALID_MAX_MM = 2000
 
@@ -506,8 +508,53 @@ class ProtocolState:
         self.handset_pressing: bool | None = None
         self.at_upper_limit: bool | None = None
         self.at_lower_limit: bool | None = None
+        self._overshoot_min_cm: float | None = None
+        self._overshoot_max_cm: float | None = None
+        self._overshoot_min_base: float | None = None
+        self._overshoot_max_base: float | None = None
         self._last_p2_status1_raw: bytes | None = None
         self._last_p2_status2_raw: bytes | None = None
+
+    @property
+    def _reported_min_height_cm(self) -> float | None:
+        if self.soft_min_cm is not None and (self.p2_flags & P2_FLAG_LOWER_LIMIT):
+            return self.soft_min_cm
+        return self.factory_min_cm
+
+    @property
+    def _reported_max_height_cm(self) -> float | None:
+        if self.soft_max_cm is not None and (self.p2_flags & P2_FLAG_UPPER_LIMIT):
+            return self.soft_max_cm
+        return self.factory_max_cm
+
+    def _sync_effective_bounds(self) -> None:
+        """Reset overshoot when reported limits change; expand on small limit overshoot."""
+        base_min = self._reported_min_height_cm
+        base_max = self._reported_max_height_cm
+        if base_min != self._overshoot_min_base:
+            self._overshoot_min_base = base_min
+            self._overshoot_min_cm = None
+        if base_max != self._overshoot_max_base:
+            self._overshoot_max_base = base_max
+            self._overshoot_max_cm = None
+
+        height = self.status.height_cm if self.status is not None else None
+        if height is None:
+            return
+        if (
+            base_min is not None
+            and height < base_min
+            and base_min - height <= P2_LIMIT_OVERSHOOT_MAX_CM
+        ):
+            if self._overshoot_min_cm is None or height < self._overshoot_min_cm:
+                self._overshoot_min_cm = height
+        if (
+            base_max is not None
+            and height > base_max
+            and height - base_max <= P2_LIMIT_OVERSHOOT_MAX_CM
+        ):
+            if self._overshoot_max_cm is None or height > self._overshoot_max_cm:
+                self._overshoot_max_cm = height
 
     def feed(self, data: bytes, now: float) -> bool:
         """Process one incoming notification frame.
@@ -538,6 +585,10 @@ class ProtocolState:
             self.factory_max_cm,
             self.soft_min_cm,
             self.soft_max_cm,
+            self.active_min_height_cm,
+            self.active_max_height_cm,
+            self.min_height_cm,
+            self.max_height_cm,
             self.memories_cm,
             self.collision_sensitivity,
             self.p2_error,
@@ -554,11 +605,19 @@ class ProtocolState:
                 self.collision_sensitivity = parsed.default_sensitivity
             if parsed.protocol_version != self.p2_version:
                 self.p2_version = parsed.protocol_version
+                self._overshoot_min_cm = None
+                self._overshoot_max_cm = None
+                self._overshoot_min_base = None
+                self._overshoot_max_base = None
                 if self._last_p2_status2_raw is not None:
                     s2 = parse_protocol2_frame(self._last_p2_status2_raw, version=self.p2_version)
                     if isinstance(s2, Protocol2Status2):
-                        self.soft_min_cm = s2.min_limit_cm
-                        self.soft_max_cm = s2.max_limit_cm
+                        self.soft_min_cm = (
+                            s2.min_limit_cm if (s2.flags & P2_FLAG_LOWER_LIMIT) else None
+                        )
+                        self.soft_max_cm = (
+                            s2.max_limit_cm if (s2.flags & P2_FLAG_UPPER_LIMIT) else None
+                        )
                         self.memories_cm = s2.memories_cm
                 if self._last_p2_status1_raw is not None:
                     s1 = parse_protocol2_frame(self._last_p2_status1_raw, version=self.p2_version)
@@ -576,6 +635,10 @@ class ProtocolState:
         elif isinstance(parsed, Protocol2Status1):
             self._last_p2_status1_raw = data
             self.p2_flags = parsed.flags
+            if not (parsed.flags & P2_FLAG_LOWER_LIMIT):
+                self.soft_min_cm = None
+            if not (parsed.flags & P2_FLAG_UPPER_LIMIT):
+                self.soft_max_cm = None
             self.p2_sensitivity = parsed.sensitivity
             self.collision_sensitivity = parsed.sensitivity
             self.p2_error = parsed.error
@@ -596,8 +659,12 @@ class ProtocolState:
             self.handset_pressing = parsed.handset_pressing
             self.at_upper_limit = parsed.at_upper_limit
             self.at_lower_limit = parsed.at_lower_limit
-            self.soft_min_cm = parsed.min_limit_cm
-            self.soft_max_cm = parsed.max_limit_cm
+            self.soft_min_cm = (
+                parsed.min_limit_cm if (parsed.flags & P2_FLAG_LOWER_LIMIT) else None
+            )
+            self.soft_max_cm = (
+                parsed.max_limit_cm if (parsed.flags & P2_FLAG_UPPER_LIMIT) else None
+            )
             self.memories_cm = parsed.memories_cm
             prev_height = self.status.height_cm if self.status is not None else None
             self.status = DeskStatus(
@@ -609,6 +676,8 @@ class ProtocolState:
             )
             self.status_time = now
 
+        self._sync_effective_bounds()
+
         new_sig = (
             self.protocol,
             self.status,
@@ -616,6 +685,10 @@ class ProtocolState:
             self.factory_max_cm,
             self.soft_min_cm,
             self.soft_max_cm,
+            self.active_min_height_cm,
+            self.active_max_height_cm,
+            self.min_height_cm,
+            self.max_height_cm,
             self.memories_cm,
             self.collision_sensitivity,
             self.p2_error,
@@ -629,10 +702,13 @@ class ProtocolState:
     def min_height_cm(self) -> float:
         """Lower height bound allowed when commanding a target height."""
         if self.protocol is Protocol.V2:
+            active_min = self.active_min_height_cm
             if self.factory_min_cm is not None:
+                if active_min is not None and active_min < self.factory_min_cm:
+                    return active_min
                 return self.factory_min_cm
-            if self.soft_min_cm is not None:
-                return self.soft_min_cm
+            if active_min is not None:
+                return active_min
             return P2_HEIGHT_MIN_CM
         return HEIGHT_MIN_CM
 
@@ -640,22 +716,43 @@ class ProtocolState:
     def max_height_cm(self) -> float:
         """Upper height bound allowed when commanding a target height."""
         if self.protocol is Protocol.V2:
+            active_max = self.active_max_height_cm
             if self.factory_max_cm is not None:
+                if active_max is not None and active_max > self.factory_max_cm:
+                    return active_max
                 return self.factory_max_cm
-            if self.soft_max_cm is not None:
-                return self.soft_max_cm
+            if active_max is not None:
+                return active_max
             return P2_HEIGHT_MAX_CM
         return HEIGHT_MAX_CM
 
     @property
     def active_min_height_cm(self) -> float | None:
-        """Configured lower limit when set, otherwise factory minimum."""
-        return self.soft_min_cm if self.soft_min_cm is not None else self.factory_min_cm
+        """Configured lower limit when enabled, otherwise factory minimum, expanded on overshoot."""
+        base = self._reported_min_height_cm
+        if base is None:
+            return None
+        if (
+            self._overshoot_min_cm is not None
+            and self._overshoot_min_base == base
+            and self._overshoot_min_cm < base
+        ):
+            return self._overshoot_min_cm
+        return base
 
     @property
     def active_max_height_cm(self) -> float | None:
-        """Configured upper limit when set, otherwise factory maximum."""
-        return self.soft_max_cm if self.soft_max_cm is not None else self.factory_max_cm
+        """Configured upper limit when enabled, otherwise factory maximum, expanded on overshoot."""
+        base = self._reported_max_height_cm
+        if base is None:
+            return None
+        if (
+            self._overshoot_max_cm is not None
+            and self._overshoot_max_base == base
+            and self._overshoot_max_cm > base
+        ):
+            return self._overshoot_max_cm
+        return base
 
     @property
     def error_state(self) -> str | None:
