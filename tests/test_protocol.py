@@ -480,6 +480,135 @@ class ProtocolStateTests(unittest.TestCase):
         self.assertTrue(state.feed(s2_handset + bytes((p.p2_checksum(s2_handset),)), 1.6))
         self.assertTrue(state.handset_pressing)
 
+    @staticmethod
+    def _s1_frame(height_cm: float, *, flags: int = 0x70, b4: int = 0x05) -> bytes:
+        mm = round(height_cm * 10)
+        body = bytes((0x9D, 0x01, flags, 0x00, b4, 0x64, mm >> 8, mm & 0xFF, 0, 0, 0, 0, 0))
+        return body + bytes((p.p2_checksum(body),))
+
+    @staticmethod
+    def _s2_frame(
+        soft_min_cm: float | None,
+        soft_max_cm: float | None,
+        *,
+        flags: int = 0x70,
+        b3: int = 0x00,
+    ) -> bytes:
+        lo_mm = round(soft_min_cm * 10) if soft_min_cm is not None else 0
+        hi_mm = round(soft_max_cm * 10) if soft_max_cm is not None else 0
+        body = bytes(
+            (
+                0x9D,
+                0x02,
+                flags,
+                b3,
+                0x05,
+                0x64,
+                lo_mm >> 8,
+                lo_mm & 0xFF,
+                hi_mm >> 8,
+                hi_mm & 0xFF,
+                0x02,
+                0x98,
+                0x02,
+                0xC4,
+                0x03,
+                0x2B,
+                0x04,
+                0x51,
+            )
+        )
+        return body + bytes((p.p2_checksum(body),))
+
+    def test_soft_limit_overshoot_expands_effective_bounds_and_keeps_raw_height(self):
+        state = p.ProtocolState()
+        state.feed(bytes.fromhex("9d00351200040294051e04"), 1.0)  # factory 66.0..131.0
+        s2_110_5 = self._s2_frame(66.4, 110.5)
+        state.feed(s2_110_5, 1.1)
+        self.assertEqual((state.active_min_height_cm, state.active_max_height_cm), (66.4, 110.5))
+
+        # 1 mm upper coast (110.6 cm vs 110.5 cm soft limit) expands active_max, preserves raw height
+        self.assertTrue(state.feed(self._s1_frame(110.6), 1.2))
+        self.assertEqual(state.status.height_cm, 110.6)
+        self.assertEqual(state.active_max_height_cm, 110.6)
+
+        # Repeating unchanged 9D 02 returns False and keeps expanded 110.6 cm
+        self.assertFalse(state.feed(s2_110_5, 1.3))
+        self.assertEqual(state.active_max_height_cm, 110.6)
+
+        # Moving back down to 80.0 keeps expanded upper bound 110.6
+        self.assertTrue(state.feed(self._s1_frame(80.0), 1.4))
+        self.assertEqual(state.active_max_height_cm, 110.6)
+
+        # Lower limit overshoot (66.3 cm vs 66.4 cm soft limit) expands active_min symmetrically
+        self.assertTrue(state.feed(self._s1_frame(66.3), 1.5))
+        self.assertEqual(state.status.height_cm, 66.3)
+        self.assertEqual((state.active_min_height_cm, state.active_max_height_cm), (66.3, 110.6))
+
+    def test_overshoot_expands_regardless_of_9d01_9d02_arrival_order(self):
+        state = p.ProtocolState()
+        state.feed(bytes.fromhex("9d00351200040294051e04"), 1.0)
+        self.assertTrue(state.feed(self._s1_frame(110.6), 1.1))
+        self.assertEqual(state.active_max_height_cm, 131.0)
+
+        self.assertTrue(state.feed(self._s2_frame(66.4, 110.5), 1.2))
+        self.assertEqual(state.status.height_cm, 110.6)
+        self.assertEqual(state.active_max_height_cm, 110.6)
+
+    def test_out_of_tolerance_overshoot_does_not_expand_bounds(self):
+        state = p.ProtocolState()
+        state.feed(bytes.fromhex("9d00351200040294051e04"), 1.0)
+        state.feed(self._s2_frame(66.4, 110.5), 1.1)
+
+        # Exceeds P2_LIMIT_OVERSHOOT_MAX_CM (1.0 cm) -> do not expand active_max
+        self.assertTrue(state.feed(self._s1_frame(112.0), 1.2))
+        self.assertEqual(state.status.height_cm, 112.0)
+        self.assertEqual(state.active_max_height_cm, 110.5)
+
+    def test_factory_limit_overshoot_expands_effective_and_command_bounds(self):
+        state = p.ProtocolState()
+        state.feed(bytes.fromhex("9d00351200040294051e04"), 1.0)  # factory 66.0..131.0
+        state.feed(self._s2_frame(None, None, flags=0x40), 1.1)
+        self.assertEqual((state.min_height_cm, state.max_height_cm), (66.0, 131.0))
+
+        self.assertTrue(state.feed(self._s1_frame(131.1, flags=0x40), 1.2))
+        self.assertEqual(state.active_max_height_cm, 131.1)
+        self.assertEqual(state.max_height_cm, 131.1)
+        self.assertEqual(len(state.move_to_frame(131.1)), 8)
+
+        self.assertTrue(state.feed(self._s1_frame(65.9, flags=0x40), 1.3))
+        self.assertEqual(state.active_min_height_cm, 65.9)
+        self.assertEqual(state.min_height_cm, 65.9)
+        self.assertEqual(len(state.move_to_frame(65.9)), 8)
+
+    def test_syncs_limit_changes_and_disabled_flags_reset_overshoot(self):
+        state = p.ProtocolState()
+        state.feed(bytes.fromhex("9d00351200040294051e04"), 1.0)  # factory 66.0..131.0
+        state.feed(self._s2_frame(66.4, 110.5), 1.1)
+        state.feed(self._s1_frame(110.6), 1.2)
+        state.feed(self._s1_frame(66.3), 1.3)
+        self.assertEqual((state.active_min_height_cm, state.active_max_height_cm), (66.3, 110.6))
+
+        # Raising upper soft limit to 120.0 syncs immediately and resets old overshoot
+        self.assertTrue(state.feed(self._s2_frame(66.4, 120.0), 1.4))
+        self.assertEqual((state.active_min_height_cm, state.active_max_height_cm), (66.3, 120.0))
+
+        # Lowering upper soft limit to 105.0 while desk is at 80.0 shrinks active_max down to 105.0
+        state.feed(self._s1_frame(80.0), 1.5)
+        self.assertTrue(state.feed(self._s2_frame(66.4, 105.0), 1.6))
+        self.assertEqual((state.active_min_height_cm, state.active_max_height_cm), (66.3, 105.0))
+
+        # Clearing upper-limit flag in 9D 01 immediately reverts active_max to factory_max (131.0)
+        self.assertTrue(state.feed(self._s1_frame(80.0, flags=0x60), 1.7))
+        self.assertIsNone(state.soft_max_cm)
+        self.assertEqual((state.active_min_height_cm, state.active_max_height_cm), (66.3, 131.0))
+
+        # Clearing lower-limit flag in 9D 02 immediately reverts active_min to factory_min (66.0)
+        self.assertTrue(state.feed(self._s2_frame(66.4, 105.0, flags=0x40), 1.8))
+        self.assertIsNone(state.soft_min_cm)
+        self.assertIsNone(state.soft_max_cm)
+        self.assertEqual((state.active_min_height_cm, state.active_max_height_cm), (66.0, 131.0))
+
 
 if __name__ == "__main__":
     unittest.main()
