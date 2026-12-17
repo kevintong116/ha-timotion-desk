@@ -8,16 +8,16 @@
     }
   ],
   "codeowners": [
-    "@Coollision"
+    "@kevintong116"
   ],
   "config_flow": true,
   "dependencies": [
     "bluetooth_adapters"
   ],
-  "documentation": "https://github.com/Coollision/ha-timotion-desk",
+  "documentation": "https://github.com/kevintong116/ha-timotion-desk",
   "integration_type": "device",
   "iot_class": "local_push",
-  "issue_tracker": "https://github.com/Coollision/ha-timotion-desk/issues",
+  "issue_tracker": "https://github.com/kevintong116/ha-timotion-desk/issues",
   "requirements": [
     "bleak-retry-connector>=3.6.0"
   ],

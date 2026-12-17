@@ -48,7 +48,7 @@ They show up in the *Preset* dropdown immediately. On **protocol 1** desks, the 
 
 ## Installation
 
-1. Open the **Marketplace** (*Settings → Marketplace*, formerly HACS), add `https://github.com/Coollision/ha-timotion-desk` as a custom repository of type **Integration**, download it and restart Home Assistant.
+1. Open the **Marketplace** (*Settings → Marketplace*, formerly HACS), add `https://github.com/kevintong116/ha-timotion-desk` as a custom repository of type **Integration**, download it and restart Home Assistant.
 2. The desk is discovered automatically; confirm it under *Settings → Devices & services*. Or add it by hand: *Add integration → TiMotion Desk*.
 
 Close the *Stand Up Pls* phone app first: **the desk accepts only one Bluetooth connection**.
