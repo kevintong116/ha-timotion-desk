@@ -81,9 +81,6 @@
       "max_height": {
         "name": "Maximumhoogte"
       },
-      "collision_sensitivity": {
-        "name": "Botsingsgevoeligheid"
-      },
       "error": {
         "name": "Fout",
         "state": {
@@ -141,6 +138,9 @@
     "number": {
       "target_height": {
         "name": "Doelhoogte"
+      },
+      "collision_sensitivity": {
+        "name": "Botsingsgevoeligheid"
       }
     },
     "select": {

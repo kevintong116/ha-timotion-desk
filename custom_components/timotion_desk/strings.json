@@ -81,9 +81,6 @@
       "max_height": {
         "name": "Maximum height"
       },
-      "collision_sensitivity": {
-        "name": "Collision sensitivity"
-      },
       "error": {
         "name": "Error",
         "state": {
@@ -141,6 +138,9 @@
     "number": {
       "target_height": {
         "name": "Target height"
+      },
+      "collision_sensitivity": {
+        "name": "Collision sensitivity"
       }
     },
     "select": {

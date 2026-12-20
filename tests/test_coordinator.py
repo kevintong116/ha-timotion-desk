@@ -146,6 +146,19 @@ def _load_coordinator_with_stubs():
     ha_cover.CoverEntityFeature = FakeCoverEntityFeature
     ha_comp.cover = ha_cover
 
+    class FakeNumberDeviceClass(StrEnum):
+        DISTANCE = "distance"
+
+    class FakeNumberMode(StrEnum):
+        BOX = "box"
+        SLIDER = "slider"
+
+    ha_number = types.ModuleType("homeassistant.components.number")
+    ha_number.NumberDeviceClass = FakeNumberDeviceClass
+    ha_number.NumberEntity = FakeBaseEntity
+    ha_number.NumberMode = FakeNumberMode
+    ha_comp.number = ha_number
+
     class FakeSensorDeviceClass(StrEnum):
         DISTANCE = "distance"
         ENUM = "enum"
@@ -244,6 +257,7 @@ def _load_coordinator_with_stubs():
         "homeassistant.components.bluetooth": ha_bt,
         "homeassistant.components.binary_sensor": ha_bsensor,
         "homeassistant.components.cover": ha_cover,
+        "homeassistant.components.number": ha_number,
         "homeassistant.components.sensor": ha_sensor,
         "homeassistant.config_entries": ha_ce,
         "homeassistant.const": ha_const,
@@ -262,6 +276,7 @@ def _load_coordinator_with_stubs():
         const = importlib.import_module(f"{pkg_name}.const")
         protocol_mod = importlib.import_module(f"{pkg_name}.protocol")
         cover_mod = importlib.import_module(f"{pkg_name}.cover")
+        number_mod = importlib.import_module(f"{pkg_name}.number")
         sensor_mod = importlib.import_module(f"{pkg_name}.sensor")
         binary_sensor_mod = importlib.import_module(f"{pkg_name}.binary_sensor")
 
@@ -274,11 +289,13 @@ def _load_coordinator_with_stubs():
         const=const,
         protocol=protocol_mod,
         cover=cover_mod,
+        number=number_mod,
         sensor=sensor_mod,
         binary_sensor=binary_sensor_mod,
         bleak_retry=bleak_retry,
         ha_bt=ha_bt,
         ha_cover=ha_cover,
+        ha_number=ha_number,
         ha_const=ha_const,
         ha_sensor=ha_sensor,
         pkg=pkg_mod,
@@ -831,37 +848,45 @@ class DiagnosticEntitiesTests(unittest.IsolatedAsyncioTestCase):
         entry, desk = self._make_desk(protocol=int(self.env.protocol.Protocol.V1))
         sensors = []
         binary_sensors = []
+        numbers = []
         await self.env.sensor.async_setup_entry(self.hass, entry, sensors.extend)
         await self.env.binary_sensor.async_setup_entry(
             self.hass, entry, binary_sensors.extend
         )
+        await self.env.number.async_setup_entry(self.hass, entry, numbers.extend)
         self.assertEqual(set(self._by_key(sensors)), {"height", "state"})
         self.assertEqual(
             set(self._by_key(binary_sensors)), {"moving", "collision", "connected"}
         )
+        self.assertEqual(set(self._by_key(numbers)), {"target_height"})
 
         # Even starting with protocol=None, detecting Protocol 1 must not add P2 entities
         entry2, desk2 = self._make_desk(protocol=None)
         sensors2 = []
         binary_sensors2 = []
+        numbers2 = []
         await self.env.sensor.async_setup_entry(self.hass, entry2, sensors2.extend)
         await self.env.binary_sensor.async_setup_entry(
             self.hass, entry2, binary_sensors2.extend
         )
+        await self.env.number.async_setup_entry(self.hass, entry2, numbers2.extend)
         desk2._on_notify(None, bytearray(bytes.fromhex("9940016f49")))
         self.assertEqual(set(self._by_key(sensors2)), {"height", "state"})
         self.assertEqual(
             set(self._by_key(binary_sensors2)), {"moving", "collision", "connected"}
         )
+        self.assertEqual(set(self._by_key(numbers2)), {"target_height"})
 
     async def test_protocol2_registers_all_diagnostic_entities_immediately(self) -> None:
         entry, _ = self._make_desk(protocol=int(self.env.protocol.Protocol.V2))
         sensors = []
         binary_sensors = []
+        numbers = []
         await self.env.sensor.async_setup_entry(self.hass, entry, sensors.extend)
         await self.env.binary_sensor.async_setup_entry(
             self.hass, entry, binary_sensors.extend
         )
+        await self.env.number.async_setup_entry(self.hass, entry, numbers.extend)
 
         self.assertEqual(
             set(self._by_key(sensors)),
@@ -870,7 +895,6 @@ class DiagnosticEntitiesTests(unittest.IsolatedAsyncioTestCase):
                 "state",
                 "min_height",
                 "max_height",
-                "collision_sensitivity",
                 "error",
                 "memory_1",
                 "memory_2",
@@ -889,38 +913,53 @@ class DiagnosticEntitiesTests(unittest.IsolatedAsyncioTestCase):
                 "upper_limit_reached",
             },
         )
+        self.assertEqual(
+            set(self._by_key(numbers)),
+            {"target_height", "collision_sensitivity"},
+        )
 
     async def test_dynamic_protocol2_detection_adds_entities_once_with_expected_values(self) -> None:
         entry, desk = self._make_desk(protocol=None)
         sensors = []
         binary_sensors = []
+        numbers = []
         await self.env.sensor.async_setup_entry(self.hass, entry, sensors.extend)
         await self.env.binary_sensor.async_setup_entry(
             self.hass, entry, binary_sensors.extend
         )
+        await self.env.number.async_setup_entry(self.hass, entry, numbers.extend)
         self.assertEqual(len(sensors), 2)
         self.assertEqual(len(binary_sensors), 3)
+        self.assertEqual(len(numbers), 1)
 
         # Protocol 2 detected dynamically on 9D 02 notification
         desk._on_notify(None, bytearray(_P2_STATUS2_FRAME))
-        self.assertEqual(len(sensors), 10)
+        self.assertEqual(len(sensors), 9)
         self.assertEqual(len(binary_sensors), 6)
+        self.assertEqual(len(numbers), 2)
 
         # Further notifications must not register duplicates
         desk._on_notify(None, bytearray(_P2_STATUS1_FRAME))
-        self.assertEqual(len(sensors), 10)
+        self.assertEqual(len(sensors), 9)
         self.assertEqual(len(binary_sensors), 6)
+        self.assertEqual(len(numbers), 2)
 
         s_map = self._by_key(sensors)
         b_map = self._by_key(binary_sensors)
+        n_map = self._by_key(numbers)
         addr = entry.data["address"]
         diag = self.env.ha_const.EntityCategory.DIAGNOSTIC
+        config = self.env.ha_const.EntityCategory.CONFIG
 
-        # Metadata checks for sensors
-        sens = s_map["collision_sensitivity"]
-        self.assertEqual(sens._attr_entity_category, diag)
+        # Metadata checks for writable collision sensitivity slider
+        sens = n_map["collision_sensitivity"]
+        self.assertEqual(sens._attr_entity_category, config)
         self.assertEqual(sens._attr_unique_id, f"{addr}_collision_sensitivity")
         self.assertEqual(sens._attr_icon, "mdi:vibrate")
+        self.assertEqual(sens._attr_mode, self.env.ha_number.NumberMode.SLIDER)
+        self.assertEqual(sens._attr_native_min_value, 0)
+        self.assertEqual(sens._attr_native_max_value, 9)
+        self.assertEqual(sens._attr_native_step, 1)
 
         err = s_map["error"]
         self.assertEqual(err._attr_entity_category, diag)
@@ -1176,6 +1215,134 @@ class HandsetOverrideTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(client.writes, [])
         self.assertFalse(desk._ha_driving)
         self.assertFalse(desk._move_lock.locked())
+        await desk.async_shutdown()
+
+
+class CollisionSensitivityTests(unittest.IsolatedAsyncioTestCase):
+    async def asyncSetUp(self) -> None:
+        self.env = _load_coordinator_with_stubs()
+        self.env.coord.SEND_INTERVAL = 0.01
+        self.hass = FakeHass(asyncio.get_running_loop())
+        self.ble_device = object()
+        self.env.ha_bt.async_register_callback = lambda *_a: (lambda: None)
+        self.env.ha_bt.async_ble_device_from_address = (
+            lambda _h, _a, connectable=True: self.ble_device
+        )
+
+    def _make_desk(self, *, keep_connected: bool = False, protocol: int | None = None):
+        data = {self.env.const.CONF_PROTOCOL: protocol} if protocol is not None else None
+        entry = FakeEntry(
+            data=data, options={self.env.const.CONF_KEEP_CONNECTED: keep_connected}
+        )
+        desk = self.env.coord.TimotionDesk(self.hass, entry)
+        entry.runtime_data = desk
+        return entry, desk
+
+    async def test_set_sensitivity_connects_preserves_flags_and_ignores_stale_stop(
+        self,
+    ) -> None:
+        clients: list[FakeBleakClient] = []
+        current_sens = 5
+
+        def on_write(frame: bytes, _client: FakeBleakClient):
+            nonlocal current_sens
+            if frame == bytes.fromhex("dd01000000000000"):
+                return [
+                    _P2_SETTINGS_FRAME,
+                    _P2_STATUS2_FRAME,
+                    _p2_s1(70.9, b4=current_sens),
+                ]
+            if frame[:6] == bytes.fromhex("dd0070000000"):
+                current_sens = frame[6]
+                return [_p2_s1(70.9, b4=current_sens)]
+            return []
+
+        async def establish(_cls, _dev, _name, on_disc, **_kw):
+            c = FakeBleakClient(on_disc, on_write=on_write)
+            clients.append(c)
+            return c
+
+        self.env.bleak_retry._impl = establish
+        entry, desk = self._make_desk(
+            keep_connected=False, protocol=int(self.env.protocol.Protocol.V2)
+        )
+        numbers = []
+        await self.env.number.async_setup_entry(self.hass, entry, numbers.extend)
+        sens = next(e for e in numbers if e._attr_translation_key == "collision_sensitivity")
+
+        # Simulate a leftover _stop_requested from an earlier idle async_stop()
+        desk._stop_requested.set()
+        await sens.async_set_native_value(3.0)
+
+        writes = clients[0].writes
+        target_frame = bytes.fromhex("dd00700000000373")
+        self.assertEqual(writes[0], bytes.fromhex("dd01000000000000"))
+        self.assertEqual(writes.count(target_frame), 5)
+        self.assertEqual(sens.native_value, 3)
+        self.assertEqual(desk._proto.p2_sensitivity, 3)
+
+        # Verify bounds 0 (off) and 9 (max)
+        await sens.async_set_native_value(0.0)
+        self.assertEqual(writes.count(bytes.fromhex("dd00700000000070")), 5)
+        self.assertEqual(sens.native_value, 0)
+
+        await sens.async_set_native_value(9.0)
+        self.assertEqual(writes.count(bytes.fromhex("dd00700000000979")), 5)
+        self.assertEqual(sens.native_value, 9)
+        await desk.async_shutdown()
+
+    async def test_set_sensitivity_validation_and_protocol1_rejection(self) -> None:
+        connect_calls = 0
+
+        async def establish(_cls, _dev, _name, on_disc, **_kw):
+            nonlocal connect_calls
+            connect_calls += 1
+            return FakeBleakClient(on_disc)
+
+        self.env.bleak_retry._impl = establish
+        _, p2_desk = self._make_desk(protocol=int(self.env.protocol.Protocol.V2))
+        for bad in (-1, 10):
+            with self.assertRaises(self.env.coord.ServiceValidationError):
+                await p2_desk.async_set_collision_sensitivity(bad)
+
+        _, p1_desk = self._make_desk(protocol=int(self.env.protocol.Protocol.V1))
+        with self.assertRaises(self.env.coord.HomeAssistantError):
+            await p1_desk.async_set_collision_sensitivity(5)
+
+        self.assertEqual(connect_calls, 0)
+
+    async def test_set_sensitivity_slow_echo_queries_desk_and_updates_state(self) -> None:
+        clients: list[FakeBleakClient] = []
+        target_written = 0
+
+        def on_write(frame: bytes, _client: FakeBleakClient):
+            nonlocal target_written
+            if frame == bytes.fromhex("dd01000000000000"):
+                level = 3 if target_written >= 5 else 5
+                return [_P2_SETTINGS_FRAME, _P2_STATUS2_FRAME, _p2_s1(70.9, b4=level)]
+            if frame == bytes.fromhex("dd00700000000373"):
+                target_written += 1
+                return []  # No immediate echo during the 5 writes
+            return []
+
+        async def establish(_cls, _dev, _name, on_disc, **_kw):
+            c = FakeBleakClient(on_disc, on_write=on_write)
+            clients.append(c)
+            return c
+
+        self.env.bleak_retry._impl = establish
+        _, desk = self._make_desk(
+            keep_connected=True, protocol=int(self.env.protocol.Protocol.V2)
+        )
+        await desk.async_set_collision_sensitivity(3)
+
+        writes = clients[0].writes
+        self.assertEqual(target_written, 5)
+        last_target_idx = len(writes) - 1 - writes[::-1].index(
+            bytes.fromhex("dd00700000000373")
+        )
+        self.assertIn(bytes.fromhex("dd01000000000000"), writes[last_target_idx + 1 :])
+        self.assertEqual(desk.collision_sensitivity, 3)
         await desk.async_shutdown()
 
 

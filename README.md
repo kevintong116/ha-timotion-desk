@@ -21,10 +21,10 @@ Not supported: other desk brands' Bluetooth modules (Linak, IKEA Idåsen, Jiecan
 ## Features
 
 - **Cover**: raise, lower, stop, and 0–100% height positioning across the desk's travel limits (`mdi:desk`), ready for Home Assistant dashboards and custom desk cards.
-- **Sensors**: *Height* (cm; 1 cm on protocol 1, 0.1 cm on protocol 2), *State* (idle, moving up, moving down, reset mode), and on protocol 2 diagnostic *Minimum height* / *Maximum height* limits, *Collision sensitivity*, *Error*, and *Memory 1*–*Memory 4*.
+- **Sensors**: *Height* (cm; 1 cm on protocol 1, 0.1 cm on protocol 2), *State* (idle, moving up, moving down, reset mode), and on protocol 2 diagnostic *Minimum height* / *Maximum height* limits, *Error*, and *Memory 1*–*Memory 4*.
 - **Binary sensors**: *Moving*, *Collision* (the anti-collision sensor tripped), *Connected* (diagnostic), and on protocol 2 diagnostic *Handset pressing*, *Lower limit reached*, and *Upper limit reached*.
 - **Select** *Preset*: pick a named height (or *Memory 1*–*Memory 4* read from a protocol 2 desk) and the desk drives there. It shows the current preset when the desk is within 1 cm of one.
-- **Number** *Target height*: type any height within the desk's bounds (65–130 cm on protocol 1, or the desk's reported range in 0.1 cm steps on protocol 2). While moving it shows the target.
+- **Numbers**: *Target height* (type any height within the desk's bounds — 65–130 cm on protocol 1, or the desk's reported range in 0.1 cm steps on protocol 2; shows the target while moving) and, on protocol 2, *Collision sensitivity* (configuration slider, `0` = off, `1`–`9`).
 - **Button**: diagnostic *Reset height* (disabled by default); stop is built into the *Cover* entity.
 - Live updates also when the desk is moved with the **handset**.
 
