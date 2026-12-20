@@ -181,19 +181,6 @@ Protocol 2.1, a plain `DD 00 70 ...` does not stop the move; send `DD 00 F0 ...`
 (`stop_auto=True`) every 100 ms until the desk reports idle, then send normal
 stop frames (`DD 00 70 ...`) (**Verified** / **App**).
 
-**Setting collision sensitivity:** Write `DD 00 <flags> 00 00 00 <0..9> <sum>`
-(where `0` disables anti-collision / t-touch and `1`–`9` adjust sensitivity from
-least to most sensitive) while preserving the desk's active `flags` bits
-(`0x70` mask). The official app sends the frame 5 times at 100 ms intervals and
-does not gate the control on the `supports_ttouch` bit (**App**).
-
-**Reset sequence:** Hold `DD 00 <flags|03> 00 00 00 <sens> <sum>` every 100 ms
-until the desk enters reset mode (`9D 01` with `error & 0x01`), drives to its
-lowest point and beeps, clears `error & 0x01`, and returns to idle; then send
-normal stop frames (`DD 00 <flags> ...`). Sending a query frame
-(`DD 01 00 00 00 00 00 00`) afterward refreshes the newly calibrated height if
-the desk transitioned straight to `9D 02` (**App**).
-
 ### Notifications (desk → host)
 
 All valid notifications start with `0x9D`, have length 11, 14, or 19 matching

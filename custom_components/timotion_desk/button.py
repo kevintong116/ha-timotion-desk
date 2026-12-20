@@ -1,4 +1,4 @@
-"""Button: desk height reset."""
+"""Button: diagnostic height reset."""
 
 from __future__ import annotations
 
@@ -23,12 +23,12 @@ async def async_setup_entry(
 class ResetButton(TimotionDeskEntity, ButtonEntity):
     """Run the control box's height reset.
 
-    Holds the reset command until the desk drives to its lowest point, beeps,
-    and re-measures its height, like holding both handset arrows.
+    The desk drives to its lowest point and re-measures its height, like holding
+    both handset arrows. Harmless but disruptive, so it is off until you enable it.
     """
 
-    _attr_entity_category = EntityCategory.CONFIG
-    _attr_icon = "mdi:restart"
+    _attr_entity_category = EntityCategory.DIAGNOSTIC
+    _attr_entity_registry_enabled_default = False
 
     def __init__(self, desk: TimotionDesk) -> None:
         super().__init__(desk, "reset")

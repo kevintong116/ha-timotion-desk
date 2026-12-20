@@ -23,6 +23,7 @@ def _protocol2_sensors(desk: TimotionDesk) -> list[SensorEntity]:
     return [
         MinHeightSensor(desk),
         MaxHeightSensor(desk),
+        CollisionSensitivitySensor(desk),
         ErrorSensor(desk),
         *(MemoryHeightSensor(desk, slot) for slot in range(1, 5)),
     ]
@@ -104,6 +105,20 @@ class MaxHeightSensor(TimotionDeskEntity, SensorEntity):
     @property
     def native_value(self) -> float | None:
         return self.desk.active_max_height_cm
+
+
+class CollisionSensitivitySensor(TimotionDeskEntity, SensorEntity):
+    """Anti-collision sensitivity reported by a protocol 2 desk."""
+
+    _attr_entity_category = EntityCategory.DIAGNOSTIC
+    _attr_icon = "mdi:vibrate"
+
+    def __init__(self, desk: TimotionDesk) -> None:
+        super().__init__(desk, "collision_sensitivity")
+
+    @property
+    def native_value(self) -> int | None:
+        return self.desk.collision_sensitivity
 
 
 class ErrorSensor(TimotionDeskEntity, SensorEntity):

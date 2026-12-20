@@ -166,43 +166,6 @@ class Protocol2CommandTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 p.p2_move_to_frame(height, min_cm=66.0, max_cm=131.0)
 
-    def test_sensitivity_validation_and_frames(self):
-        self.assertEqual(p.P2_SENSITIVITY_MIN, 0)
-        self.assertEqual(p.P2_SENSITIVITY_MAX, 9)
-        for level in range(10):
-            self.assertTrue(p.valid_p2_sensitivity(level), level)
-        for bad in (-1, 10, True, False, 5.0, "5"):
-            self.assertFalse(p.valid_p2_sensitivity(bad), repr(bad))
-            with self.assertRaises(ValueError):
-                p.p2_sensitivity_frame(bad)
-
-        self.assertEqual(p.p2_sensitivity_frame(0, flags=0x70).hex(), "dd00700000000070")
-        self.assertEqual(p.p2_sensitivity_frame(3, flags=0x70).hex(), "dd00700000000373")
-        self.assertEqual(p.p2_sensitivity_frame(5, flags=0x70).hex(), "dd00700000000575")
-        self.assertEqual(p.p2_sensitivity_frame(9, flags=0x70).hex(), "dd00700000000979")
-        self.assertEqual(p.p2_sensitivity_frame(3, flags=0x00).hex(), "dd00000000000303")
-
-        # Unknown and Protocol 1 states reject sensitivity_frame
-        with self.assertRaises(ValueError):
-            p.ProtocolState().sensitivity_frame(5)
-        v1 = p.ProtocolState()
-        v1.feed(bytes.fromhex("9940016f49"), 1.0)
-        with self.assertRaises(ValueError):
-            v1.sensitivity_frame(5)
-
-        # Protocol 2.1 preserves active flags
-        v21 = p.ProtocolState()
-        v21.feed(bytes.fromhex("9d00351200040294051e04"), 1.0)
-        v21.feed(bytes.fromhex("9d017000056402c5000000000020"), 1.1)
-        self.assertEqual(v21.sensitivity_frame(3).hex(), "dd00700000000373")
-
-        # Protocol 2.0 also preserves active flags
-        v20 = p.ProtocolState()
-        v20.feed(bytes.fromhex("9d003502000405140a1e7c"), 1.0)
-        s1_v20_body = bytes.fromhex("9d017000056407360000000000")
-        v20.feed(s1_v20_body + bytes((p.p2_checksum(s1_v20_body),)), 1.1)
-        self.assertEqual(v20.sensitivity_frame(0).hex(), "dd00700000000070")
-
 
 class Protocol2RxTests(unittest.TestCase):
     def test_settings_frame_real_capture(self):
