@@ -110,8 +110,6 @@ _P2_AT_UPPER_LIMIT = 0x20  # status byte 3
 _P2_AT_LOWER_LIMIT = 0x40  # status byte 3
 
 _P2_SENSITIVITY_MASK = 0x0F  # status byte 4
-P2_SENSITIVITY_MIN = 0  # 0 = anti-collision / T-touch disabled
-P2_SENSITIVITY_MAX = 9  # 1 = least sensitive .. 5 = default .. 9 = most sensitive
 _P2_MOTOR_UP = 0x10          # status byte 4
 _P2_MOTOR_DOWN = 0x20        # status byte 4
 _P2_HANDSET_PRESSING = 0x40  # status byte 4
@@ -269,24 +267,6 @@ def p2_down_frame(*, flags: int = 0, sensitivity: int = 0) -> bytes:
 def p2_reset_frame(*, flags: int = 0, sensitivity: int = 0) -> bytes:
     """Build a protocol 2 height-reset frame."""
     return build_p2_command(P2_CMD_RESET, flags=flags, sensitivity=sensitivity)
-
-
-def valid_p2_sensitivity(sensitivity: int) -> bool:
-    """Whether ``sensitivity`` is a valid protocol 2 collision sensitivity level (0–9)."""
-    return (
-        isinstance(sensitivity, int)
-        and not isinstance(sensitivity, bool)
-        and P2_SENSITIVITY_MIN <= sensitivity <= P2_SENSITIVITY_MAX
-    )
-
-
-def p2_sensitivity_frame(sensitivity: int, *, flags: int = 0) -> bytes:
-    """Build a protocol 2 collision sensitivity command frame (0 = off, 1–9)."""
-    if not valid_p2_sensitivity(sensitivity):
-        raise ValueError(
-            f"sensitivity must be an integer between {P2_SENSITIVITY_MIN} and {P2_SENSITIVITY_MAX}"
-        )
-    return build_p2_command(P2_CMD_STOP, flags=flags, sensitivity=sensitivity)
 
 
 def p2_move_to_frame(
@@ -827,14 +807,6 @@ class ProtocolState:
                 sensitivity=self.p2_sensitivity,
             )
         return RESET_FRAME
-
-    def sensitivity_frame(self, sensitivity: int) -> bytes:
-        """Frame to set protocol 2 collision sensitivity (0 = off, 1–9)."""
-        if self.protocol is not Protocol.V2:
-            raise ValueError(
-                "collision sensitivity is only supported on protocol 2 desks"
-            )
-        return p2_sensitivity_frame(sensitivity, flags=self.p2_flags)
 
     def move_to_frame(self, height_cm: float) -> bytes:
         """Frame to drive the desk to ``height_cm``."""
