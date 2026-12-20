@@ -93,12 +93,76 @@ class ResetTests(unittest.TestCase):
         self.assertEqual(decision.outcome, m.Outcome.DONE)
 
     def test_reset_that_never_starts_aborts(self):
-        decision, _ = run(self.sup(), [st(100)] * 100)
+        decision, now = run(self.sup(), [st(100)] * 120)
         self.assertEqual(decision.outcome, m.Outcome.ABORT)
+        self.assertIn("did not start", decision.reason)
+        self.assertGreater(now, m.RESET_START_GRACE_SECONDS)
 
     def test_reset_has_a_hard_time_limit(self):
-        decision = self.sup().update(st(None, D.DOWN, reset=True), 0.0, m.MAX_SECONDS_RESET + 1)
+        sup = self.sup()
+        self.assertEqual(
+            sup.update(st(None, D.DOWN, reset=True), 0.0, 50.0).outcome,
+            m.Outcome.CONTINUE,
+        )
+        decision = sup.update(st(None, D.DOWN, reset=True), 0.0, m.MAX_SECONDS_RESET + 1)
         self.assertEqual(decision.outcome, m.Outcome.ABORT)
+        self.assertIn("timed out", decision.reason)
+
+    def test_protocol2_reset_waits_through_5s_hold_and_completes_on_9d02(self):
+        def _s1(height_cm: float, b4: int, err: int = 0) -> bytes:
+            mm = round(height_cm * 10)
+            body = bytes((0x9D, 0x01, 0x70, 0x00, b4, 0x64, mm >> 8, mm & 0xFF, err, 0, 0, 0, 0))
+            return body + bytes((p.p2_checksum(body),))
+
+        state = p.ProtocolState()
+        state.feed(_s1(110.0, 0x05), 0.0)
+        assert state.status is not None
+        sup = m.MoveSupervisor(m.MoveKind.RESET, target_cm=None, start=state.status, now=0.0)
+
+        now = 0.0
+        # 5.0 s initial idle hold before control box enters reset mode
+        for _ in range(50):
+            now += 0.1
+            state.feed(_s1(110.0, 0x05, err=0x00), now)
+            self.assertEqual(
+                sup.update(state.status, now - state.status_time, now).outcome,
+                m.Outcome.CONTINUE,
+            )
+
+        # Control box enters reset mode (err=0x01) and drives down slowly
+        for _ in range(10):
+            now += 0.1
+            state.feed(_s1(105.0, 0x25, err=0x01), now)
+            self.assertEqual(
+                sup.update(state.status, now - state.status_time, now).outcome,
+                m.Outcome.CONTINUE,
+            )
+
+        # Desk transitions directly to idle 9D 02 after beep
+        s2 = bytes.fromhex("9d027000056402980450029802c4032b04512a")
+        decision = m.Decision(m.Outcome.CONTINUE)
+        for _ in range(20):
+            now += 0.1
+            state.feed(s2, now)
+            decision = sup.update(state.status, now - state.status_time, now)
+            if decision.outcome is not m.Outcome.CONTINUE:
+                break
+        self.assertEqual(decision.outcome, m.Outcome.DONE)
+
+    def test_reset_starting_already_in_reset_mode_completes(self):
+        sup = m.MoveSupervisor(
+            m.MoveKind.RESET,
+            target_cm=None,
+            start=st(None, D.IDLE, reset=True),
+            now=0.0,
+        )
+        script = (
+            [st(None, D.IDLE, reset=True)] * 5
+            + [st(None, D.DOWN, reset=True)] * 10
+            + [st(66.0)] * 20
+        )
+        decision, _ = run(sup, script)
+        self.assertEqual(decision.outcome, m.Outcome.DONE)
 
 
 class Protocol2MoveTests(unittest.TestCase):

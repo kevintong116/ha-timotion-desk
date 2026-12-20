@@ -17,9 +17,10 @@ from .protocol import DeskStatus, Direction
 SEND_INTERVAL = 0.1  # seconds between command frames (what the phone app does)
 
 MAX_SECONDS_TARGET = 60.0
-MAX_SECONDS_RESET = 45.0
+MAX_SECONDS_RESET = 60.0
 NO_STATUS_SECONDS = 3.0
 START_GRACE_SECONDS = 3.0
+RESET_START_GRACE_SECONDS = 8.0
 IDLE_CONFIRM_SECONDS = 1.0
 RESET_IDLE_CONFIRM_SECONDS = 1.5
 ARRIVAL_TOLERANCE_CM = 1
@@ -176,7 +177,7 @@ class MoveSupervisor:
             self._idle_since = None
             return _CONTINUE
         if not self._moved:
-            if now - self._started > START_GRACE_SECONDS + 2:
+            if now - self._started > RESET_START_GRACE_SECONDS:
                 return _abort("desk did not start the reset")
             return _CONTINUE
         if self._idle_since is None:
