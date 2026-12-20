@@ -1,13 +1,5 @@
 # Changelog
 
-## [0.2.0-beta.1](https://github.com/kevintong116/ha-timotion-desk/compare/v0.1.0...v0.2.0-beta.1) (2026-12-20)
-
-
-### Features
-
-* enable desk reset button and add protocol 2 collision sensitivity control ([#9](https://github.com/kevintong116/ha-timotion-desk/pull/9)) ([55a302e](https://github.com/kevintong116/ha-timotion-desk/commit/55a302e))
-
-
 ## [0.1.0](https://github.com/kevintong116/ha-timotion-desk/releases/tag/v0.1.0) (2026-12-17)
 
 
