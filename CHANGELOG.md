@@ -1,5 +1,13 @@
 # Changelog
 
+## [0.2.0](https://github.com/kevintong116/ha-timotion-desk/compare/v0.1.0...v0.2.0) (2026-12-20)
+
+
+### Features
+
+* add protocol 2 collision sensitivity control ([#11](https://github.com/kevintong116/ha-timotion-desk/pull/11)) ([04325f1](https://github.com/kevintong116/ha-timotion-desk/commit/04325f1))
+
+
 ## [0.1.0](https://github.com/kevintong116/ha-timotion-desk/releases/tag/v0.1.0) (2026-12-17)
 
 
