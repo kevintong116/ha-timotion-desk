@@ -35,6 +35,8 @@ from .protocol import (
     NOTIFY_CHAR_UUID,
     P2_HEIGHT_MAX_CM,
     P2_HEIGHT_MIN_CM,
+    P2_SENSITIVITY_MAX,
+    P2_SENSITIVITY_MIN,
     P2_VERSION_21,
     STOP_FRAME,
     WRITE_CHAR_UUID,
@@ -42,12 +44,15 @@ from .protocol import (
     Protocol,
     ProtocolState,
     valid_height,
+    valid_p2_sensitivity,
 )
 
 _LOGGER = logging.getLogger(__name__)
 
 BLE_ERRORS = (BleakError, TimeoutError, OSError)
 FIRST_STATUS_TIMEOUT = 3.0
+P2_SETTING_WRITE_COUNT = 5
+P2_SETTING_CONFIRM_STEPS = 5
 
 
 @dataclass(frozen=True, slots=True)
@@ -502,6 +507,48 @@ class TimotionDesk:
         """Run the control box's height reset (diagnostic; re-measures the lowest height)."""
         await self._async_run(MoveKind.RESET, None)
 
+    async def async_set_collision_sensitivity(self, sensitivity: int) -> None:
+        """Set protocol 2 collision sensitivity (0 = off, 1–9)."""
+        if not valid_p2_sensitivity(sensitivity):
+            raise ServiceValidationError(
+                f"Collision sensitivity must be between {P2_SENSITIVITY_MIN} and {P2_SENSITIVITY_MAX}"
+            )
+        if self.protocol is Protocol.V1:
+            raise HomeAssistantError(
+                "Collision sensitivity is only supported on protocol 2 desks"
+            )
+        async with self._move_lock:
+            try:
+                await self._async_connect()
+                start = await self._async_first_status(
+                    require_height=False, abort_on_stop=False
+                )
+                if start is None:
+                    return
+                if self._proto.protocol is not Protocol.V2:
+                    raise HomeAssistantError(
+                        "Collision sensitivity is only supported on protocol 2 desks"
+                    )
+                frame = self._proto.sensitivity_frame(sensitivity)
+                for _ in range(P2_SETTING_WRITE_COUNT):
+                    await self._async_write(frame)
+                    await asyncio.sleep(SEND_INTERVAL)
+                if self._proto.collision_sensitivity != sensitivity:
+                    for step in range(P2_SETTING_CONFIRM_STEPS):
+                        if (
+                            self._proto.collision_sensitivity == sensitivity
+                            or self._closed
+                        ):
+                            break
+                        if step == 2:
+                            try:
+                                await self._async_write(self._proto.wake_frame())
+                            except HomeAssistantError:
+                                break
+                        await asyncio.sleep(SEND_INTERVAL)
+            finally:
+                self._touch()
+
     async def async_stop(self) -> None:
         """Stop a running move; also sends a stop frame when idle."""
         self._stop_requested.set()
@@ -596,7 +643,9 @@ class TimotionDesk:
             finally:
                 self._active_move_kind = None
 
-    async def _async_first_status(self, *, require_height: bool = True) -> DeskStatus | None:
+    async def _async_first_status(
+        self, *, require_height: bool = True, abort_on_stop: bool = True
+    ) -> DeskStatus | None:
         """A fresh status to start a move from.
 
         An idle desk goes quiet (protocol 1) or only streams limits/memories
@@ -607,7 +656,7 @@ class TimotionDesk:
         last_request = 0.0
         attempts = 0
         while monotonic() < deadline:
-            if self._stop_requested.is_set():
+            if self._closed or (abort_on_stop and self._stop_requested.is_set()):
                 return None
             now = monotonic()
             status = self._proto.status
