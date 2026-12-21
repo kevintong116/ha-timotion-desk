@@ -53,6 +53,31 @@ They show up in the *Preset* dropdown immediately. On **protocol 1** desks, the 
 
 Close the *Stand Up Pls* phone app first: **the desk accepts only one Bluetooth connection**.
 
+## Dashboard card
+
+To control the desk from a Home Assistant dashboard, consider using [timotion-desk-card](https://github.com/kevintong116/timotion-desk-card) (installable via the Home Assistant Marketplace / HACS as a custom Dashboard repository). It adds an animated desk card with live height, press-and-hold up/down controls, a stop button while moving, and height presets.
+
+Example configuration (replace `stand_up_1234` with your desk's entity prefix):
+
+```yaml
+type: custom:timotion-desk-card
+name: Standing Desk
+desk: cover.stand_up_1234
+height_sensor: sensor.stand_up_1234_height
+height_number_entity: number.stand_up_1234_target_height  # Recommended for exact preset targeting
+min_height_sensor: sensor.stand_up_1234_minimum_height    # Optional (protocol 2)
+max_height_sensor: sensor.stand_up_1234_maximum_height    # Optional (protocol 2)
+connection_sensor: binary_sensor.stand_up_1234_connected  # Optional (only with Keep connected on)
+moving_sensor: binary_sensor.stand_up_1234_moving         # Optional
+presets:
+  - label: Standing
+    target: 108.5
+  - label: Sitting
+    target: 76.2
+```
+
+Setting `height_number_entity` gives exact `0.1 cm` (protocol 2) / `1 cm` (protocol 1) preset positioning instead of 1% cover rounding. Omit `connection_sensor` if you turn *Keep connected* off so the card stays interactive while idle.
+
 ## Keep connected
 
 By default Home Assistant keeps the connection open so height and handset moves show up live. That locks the phone app out. Turn *Keep connected* off in *Configure → Connection* and Home Assistant connects only to send a command and lets go after 30 seconds; the sensors then update only while it is connected.
